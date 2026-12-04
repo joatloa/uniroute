@@ -1,5 +1,3 @@
-// See: https://github.com/actix/actix-web/blob/main/actix-http/src/extensions.rs
-
 use std::{
     any::{Any, TypeId},
     collections::HashMap,
@@ -34,7 +32,7 @@ impl Hasher for NoOpHasher {
 #[derive(Default)]
 pub struct Extensions {
     // use no-op hasher with a std HashMap with for faster lookups on the small `TypeId` keys
-    map: HashMap<TypeId, Box<dyn Any>, BuildHasherDefault<NoOpHasher>>,
+    map: HashMap<TypeId, Box<dyn Any + Send + Sync>, BuildHasherDefault<NoOpHasher>>,
 }
 
 impl Extensions {
@@ -58,7 +56,7 @@ impl Extensions {
     /// assert_eq!(map.insert(2u32), Some(1u32));
     /// assert_eq!(*map.get::<u32>().unwrap(), 2u32);
     /// ```
-    pub fn insert<T: 'static>(&mut self, val: T) -> Option<T> {
+    pub fn insert<T: Send + Sync + 'static>(&mut self, val: T) -> Option<T> {
         self.map
             .insert(TypeId::of::<T>(), Box::new(val))
             .and_then(downcast_owned)
@@ -74,7 +72,7 @@ impl Extensions {
     /// assert_eq!(map.insert(1u32), None);
     /// assert!(map.contains::<u32>());
     /// ```
-    pub fn contains<T: 'static>(&self) -> bool {
+    pub fn contains<T: Send + Sync + 'static>(&self) -> bool {
         self.map.contains_key(&TypeId::of::<T>())
     }
 
@@ -86,7 +84,7 @@ impl Extensions {
     /// map.insert(1u32);
     /// assert_eq!(map.get::<u32>(), Some(&1u32));
     /// ```
-    pub fn get<T: 'static>(&self) -> Option<&T> {
+    pub fn get<T: Send + Sync + 'static>(&self) -> Option<&T> {
         self.map
             .get(&TypeId::of::<T>())
             .and_then(|boxed| boxed.downcast_ref())
@@ -100,7 +98,7 @@ impl Extensions {
     /// map.insert(1u32);
     /// assert_eq!(map.get_mut::<u32>(), Some(&mut 1u32));
     /// ```
-    pub fn get_mut<T: 'static>(&mut self) -> Option<&mut T> {
+    pub fn get_mut<T: Send + Sync + 'static>(&mut self) -> Option<&mut T> {
         self.map
             .get_mut(&TypeId::of::<T>())
             .and_then(|boxed| boxed.downcast_mut())
@@ -120,7 +118,7 @@ impl Extensions {
     /// map.get_or_insert(Vec::<u32>::new()).push(2);
     /// assert_eq!(map.get::<Vec<u32>>(), Some(&vec![1,2]));
     /// ```
-    pub fn get_or_insert<T: 'static>(&mut self, value: T) -> &mut T {
+    pub fn get_or_insert<T: Send + Sync + 'static>(&mut self, value: T) -> &mut T {
         self.get_or_insert_with(|| value)
     }
 
@@ -138,7 +136,10 @@ impl Extensions {
     /// map.get_or_insert_with(Vec::<u32>::new).push(2);
     /// assert_eq!(map.get::<Vec<u32>>(), Some(&vec![1,2]));
     /// ```
-    pub fn get_or_insert_with<T: 'static, F: FnOnce() -> T>(&mut self, default: F) -> &mut T {
+    pub fn get_or_insert_with<T: Send + Sync + 'static, F: FnOnce() -> T>(
+        &mut self,
+        default: F,
+    ) -> &mut T {
         self.map
             .entry(TypeId::of::<T>())
             .or_insert_with(|| Box::new(default()))
@@ -160,7 +161,7 @@ impl Extensions {
     /// assert_eq!(map.remove::<u32>(), Some(1u32));
     /// assert!(!map.contains::<u32>());
     /// ```
-    pub fn remove<T: 'static>(&mut self) -> Option<T> {
+    pub fn remove<T: Send + Sync + 'static>(&mut self) -> Option<T> {
         self.map.remove(&TypeId::of::<T>()).and_then(downcast_owned)
     }
 
@@ -193,7 +194,7 @@ impl fmt::Debug for Extensions {
     }
 }
 
-fn downcast_owned<T: 'static>(boxed: Box<dyn Any>) -> Option<T> {
+fn downcast_owned<T: Send + Sync + 'static>(boxed: Box<dyn Any + Send + Sync>) -> Option<T> {
     boxed.downcast().ok().map(|boxed| *boxed)
 }
 
