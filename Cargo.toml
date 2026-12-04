@@ -17,7 +17,3 @@ default = []
 actix = []
 axum = []
 rocket = []
-
-[[example]]
-name = "hello"
-path = "./examples/hello.rs"
