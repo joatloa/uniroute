@@ -9,6 +9,7 @@ bytes = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_urlencoded = "0.7"
+matchit = "0.9.2"
 
 [features]
 default = []
@@ -16,3 +17,7 @@ default = []
 actix = []
 axum = []
 rocket = []
+
+[[example]]
+name = "hello"
+path = "./examples/hello.rs"
