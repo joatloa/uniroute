@@ -145,8 +145,8 @@ pub mod openapi;
 /// OpenAPI document configuration and generation errors.
 pub use openapi::{OpenApiConfig, OpenApiError};
 
-/// OpenAPI types provided by `utoipa`.
-pub use utoipa::openapi as utoipa_openapi;
+/// Re-export of utopia ( openapi backend )
+pub use utoipa;
 
 /// Commonly used OpenAPI types.
 pub use utoipa::openapi::{

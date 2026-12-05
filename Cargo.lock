@@ -1721,6 +1721,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "uniroute-actix-openapi-example"
+version = "0.1.0"
+dependencies = [
+ "actix-web",
+ "serde",
+ "serde_json",
+ "uniroute",
+]
+
+[[package]]
 name = "url"
 version = "2.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
