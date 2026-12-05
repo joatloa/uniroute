@@ -1,6 +1,6 @@
 use actix_web::{App, http::StatusCode, test, web};
 use http::Method;
-use uniroute::{Endpoint, Router, adapters::actix, extract::Json};
+use uniroute::{Endpoint, Router, adapters::actix_adapter, extract::Json};
 
 // -------------------- Actix Adapter --------------------
 
@@ -20,7 +20,7 @@ async fn actix_adapter_translates_request_and_response() {
     let app = test::init_service(
         App::new()
             .app_data(worker)
-            .default_service(web::to(actix::handler)),
+            .default_service(web::to(actix_adapter::handler)),
     )
     .await;
 
@@ -49,7 +49,7 @@ async fn actix_adapter_preserves_request_payload() {
     let app = test::init_service(
         App::new()
             .app_data(worker)
-            .default_service(web::to(actix::handler)),
+            .default_service(web::to(actix_adapter::handler)),
     )
     .await;
 

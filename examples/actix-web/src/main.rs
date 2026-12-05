@@ -1,6 +1,6 @@
 use actix_web::{web, App, HttpServer};
 
-use uniroute::adapters::actix;
+use uniroute::adapters::actix_adapter;
 
 use crate::router::create_router;
 
@@ -18,7 +18,7 @@ async fn main() -> std::io::Result<()> {
 
         App::new()
             .app_data(router)
-            .default_service(web::route().to(actix::handler))
+            .default_service(web::route().to(actix_adapter::handler))
     })
     .bind(("127.0.0.1", 8080))?
     .run()

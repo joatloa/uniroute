@@ -11,4 +11,12 @@
 ///
 /// Enable the `actix` Cargo feature to use this module.
 #[cfg(feature = "actix")]
-pub mod actix;
+pub mod actix_adapter;
+
+// ---------- Axum
+
+/// Integration with the Axum framework.
+///
+/// Enable the `axum` Cargo feature to use this module.
+#[cfg(feature = "axum")]
+pub mod axum_adapter;
