@@ -3,15 +3,28 @@
 name = "uniroute"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.85"
+
 description = "A lightweight, backend-independent HTTP routing and handler framework for Rust."
-readme = "README.md"
+documentation = "https://docs.rs/uniroute"
 repository = "https://github.com/joatloa/uniroute"
 license = "MIT"
+readme = "README.md"
+
+keywords = ["http", "router", "web", "async", "framework"]
+categories = ["web-programming", "web-programming::http-server"]
+
+autotests = false
+autobenches = false
+
 exclude = [
     "tests/**",
     "benches/**",
     "examples/**"
 ]
+
+[package.metadata.docs.rs]
+all-features = true
 
 [workspace]
 members = [
