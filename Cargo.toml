@@ -55,7 +55,7 @@ matchit = "0.9.2"
 
 # Asynchronous utilities
 futures-core = "0.3.34"
-futures-util = "0.3.34"
+futures-util = { version = "0.3.34", optional = true }
 pin-project-lite = "0.2"
 
 # Errors
@@ -80,9 +80,9 @@ reqwest = { version = "0.13.5", features = ["json"] }
 
 [features]
 default = []
-actix = ["dep:actix-web"]
-axum = ["dep:axum", "dep:tokio"]
-rocket = ["dep:rocket", "dep:tokio"]
+actix = ["dep:actix-web", "dep:futures-util"]
+axum = ["dep:axum", "dep:tokio", "dep:futures-util"]
+rocket = ["dep:rocket", "dep:tokio", "dep:futures-util"]
 
 [[bench]]
 name = "adapters"
