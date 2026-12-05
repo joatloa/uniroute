@@ -6,6 +6,39 @@ use std::{
 use super::Extract;
 use crate::{error::UnirouteError, request::HttpRequest, types::Payload};
 
+/// An extractor for URL query parameters.
+///
+/// Query parameters are deserialized into `T` using [`serde_urlencoded`].
+/// The target type must implement [`serde::de::DeserializeOwned`].
+///
+/// `QueryParams<T>` implements [`Deref`] and [`DerefMut`], allowing direct
+/// access to the deserialized value.
+///
+/// # Example
+///
+/// ```
+/// use serde::Deserialize;
+/// use uniroute::{Endpoint, QueryParams};
+///
+/// #[derive(Deserialize)]
+/// struct Pagination {
+///     page: u32,
+///     limit: u32,
+/// }
+///
+/// let endpoint = Endpoint::path("/users")
+///     .handler(|query: QueryParams<Pagination>| async move {
+///         format!("Page {}, limit {}", query.page, query.limit)
+///     });
+/// ```
+///
+/// For a request such as `/users?page=2&limit=10`, the query parameters
+/// are deserialized into the corresponding fields of `T`.
+///
+/// # Errors
+///
+/// Extraction fails if the query string cannot be deserialized into the
+/// target type.
 pub struct QueryParams<T>(pub T);
 
 impl<T> Deref for QueryParams<T> {

@@ -7,6 +7,33 @@ use std::{
 use super::Extract;
 use crate::{error::UnirouteError, request::HttpRequest, types::Payload};
 
+/// An extractor for application data registered on the [`Router`](crate::Router).
+///
+/// Application data is shared between requests using [`Arc`]. Extracting `AppData<T>`
+/// clones the `Arc`, allowing handlers to access the data without cloning the
+/// underlying value.
+///
+/// `AppData<T>` implements [`Deref`], so the wrapped value can be accessed directly.
+///
+/// # Example
+///
+/// ```
+/// use uniroute::{AppData, Endpoint, Router};
+///
+/// struct Config {
+///     app_name: String,
+/// }
+///
+/// let router = Router::new()
+///     .app_data(Config {
+///         app_name: "My Application".into(),
+///     });
+///
+/// let endpoint = Endpoint::path("/")
+///     .handler(|config: AppData<Config>| async move {
+///         config.app_name.clone()
+///     });
+/// ```
 pub struct AppData<T>(pub Arc<T>);
 
 impl<T> Deref for AppData<T> {

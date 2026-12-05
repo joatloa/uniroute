@@ -1,2 +1,14 @@
+//! Integrations with external HTTP server frameworks.
+//!
+//! Adapters translate framework-specific requests and responses into
+//! Uniroute's backend-independent types.
+//!
+//! Each adapter is available behind its corresponding Cargo feature.
+
+// ---------- Actix Web
+
+/// Integration with the Actix Web framework.
+///
+/// Enable the `actix` Cargo feature to use this module.
 #[cfg(feature = "actix")]
 pub mod actix;

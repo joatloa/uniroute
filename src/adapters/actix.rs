@@ -13,6 +13,11 @@ use crate::{
 };
 
 // ----- Version Conversion
+
+/// Converts an Actix HTTP version into the corresponding `http` crate version.
+///
+/// HTTP versions supported by both libraries are mapped directly.
+/// Versions without a corresponding mapping fall back to HTTP/1.1.
 fn from_actix_version(version: actix_web::http::Version) -> http::Version {
     match version {
         actix_web::http::Version::HTTP_09 => http::Version::HTTP_09,
@@ -24,6 +29,18 @@ fn from_actix_version(version: actix_web::http::Version) -> http::Version {
 }
 
 // ----- Request Conversion
+
+/// Converts an Actix request and payload into Uniroute request components.
+///
+/// The request method, URI, HTTP version, and headers are copied into
+/// an `http::request::Parts` value. The incoming Actix payload is converted
+/// into a streaming [`Payload`].
+///
+/// Payload chunks are wrapped as HTTP body data frames. Errors produced
+/// by the Actix payload stream are converted into [`UnirouteError::Body`].
+///
+/// Returns an error if the request method, URI, or headers cannot be
+/// represented by the corresponding `http` crate types.
 fn into_request(
     request: ActixHttpRequest,
     payload: web::Payload,
@@ -67,6 +84,15 @@ fn into_request(
 }
 
 // ----- Response Conversion
+
+/// Converts a Uniroute response into an Actix response.
+///
+/// The status code and headers are copied to the Actix response builder.
+/// The Uniroute response body is converted into a data stream that Actix
+/// can send to the client.
+///
+/// Errors produced while streaming the response body are converted into
+/// Actix internal server errors.
 fn into_actix_response(response: HttpResponse<BoxBody>) -> actix_web::Result<ActixHttpResponse> {
     let (parts, body) = response.into_inner().into_parts();
 
@@ -87,6 +113,52 @@ fn into_actix_response(response: HttpResponse<BoxBody>) -> actix_web::Result<Act
 }
 
 // ----- Actix Handler
+
+/// Handles an incoming Actix request using a shared Uniroute router.
+///
+/// This function acts as the entry point between Actix Web and Uniroute:
+///
+/// 1. Converts the Actix request and payload into Uniroute types.
+/// 2. Constructs an [`HttpRequest`] using the router's shared application data.
+/// 3. Passes the request through [`Router::handle`].
+/// 4. Converts a produced Uniroute response back into an Actix response.
+///
+/// If Uniroute does not match the request path, an Actix `404 Not Found`
+/// response is returned.
+///
+/// Errors during request conversion, Uniroute request processing, or
+/// response conversion are mapped to Actix internal server errors.
+///
+/// Register this function as an Actix service handler and provide the
+/// router through [`web::Data`].
+///
+/// # Example
+///
+/// ```ignore
+/// use actix_web::{web, App, HttpServer};
+/// use uniroute::{Endpoint, Router};
+/// use uniroute::adapters::actix;
+/// use http::Method;
+///
+/// let router = Router::new()
+///     .endpoint(
+///         Endpoint::path("/hello")
+///             .method(Method::GET)
+///             .handler(|| async { "Hello from Uniroute!" })
+///     )
+///     .unwrap();
+///
+/// let router = web::Data::new(router);
+///
+/// HttpServer::new(move || {
+///     App::new()
+///         .app_data(router.clone())
+///         .default_service(web::to(actix::handler))
+/// })
+/// .bind(("127.0.0.1", 8080))?
+/// .run()
+/// .await
+/// ```
 pub async fn handler(
     router: web::Data<Router>,
     request: ActixHttpRequest,

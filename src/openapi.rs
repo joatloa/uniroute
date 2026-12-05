@@ -5,6 +5,12 @@ use crate::endpoint::{Content, OpenApiMetadata, Response};
 
 // -------------------- HTTP Methods --------------------
 
+/// Converts a supported HTTP method into its lowercase OpenAPI operation key.
+///
+/// OpenAPI uses lowercase method names as keys under a path item, such as
+/// `get`, `post`, or `delete`.
+///
+/// Returns `None` for methods that are not explicitly supported here.
 pub(crate) fn openapi_method_name(method: &Method) -> Option<&'static str> {
     match method.as_str() {
         "GET" => Some("get"),
@@ -21,6 +27,17 @@ pub(crate) fn openapi_method_name(method: &Method) -> Option<&'static str> {
 
 // -------------------- Operation --------------------
 
+/// Builds an OpenAPI operation object from endpoint metadata.
+///
+/// The resulting JSON object can contain the operation ID, summary,
+/// description, tags, deprecation status, request body, and responses.
+///
+/// If no responses are provided, a default `200` response with the
+/// description `Success` is added to satisfy the OpenAPI requirement
+/// that every operation defines at least one response.
+///
+/// Returns a serialization error if any metadata cannot be converted
+/// into a JSON value.
 pub(crate) fn openapi_operation(metadata: &OpenApiMetadata) -> Result<Value, serde_json::Error> {
     let mut operation = Map::new();
 
@@ -83,6 +100,13 @@ pub(crate) fn openapi_operation(metadata: &OpenApiMetadata) -> Result<Value, ser
 
 // -------------------- Response --------------------
 
+/// Builds an OpenAPI response object from response metadata.
+///
+/// The resulting object contains the response description and, when
+/// content is defined, its media types and associated schemas.
+///
+/// Returns a serialization error if a content schema cannot be converted
+/// into a JSON value.
 pub(crate) fn openapi_response(response: &Response) -> Result<Value, serde_json::Error> {
     let mut value = Map::new();
 
@@ -97,6 +121,16 @@ pub(crate) fn openapi_response(response: &Response) -> Result<Value, serde_json:
 
 // -------------------- Content --------------------
 
+/// Builds an OpenAPI content object from a list of content definitions.
+///
+/// Each entry is keyed by its media type, such as `application/json`,
+/// and contains a schema when one is provided.
+///
+/// Content entries without a schema are still included with an empty
+/// media-type object.
+///
+/// Returns a serialization error if a schema cannot be converted
+/// into a JSON value.
 pub(crate) fn openapi_content(content: &[Content]) -> Result<Value, serde_json::Error> {
     let mut contents = Map::new();
 

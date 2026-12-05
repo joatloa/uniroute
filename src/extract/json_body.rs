@@ -8,6 +8,37 @@ use bytes::Bytes;
 use super::Extract;
 use crate::{error::UnirouteError, request::HttpRequest, types::Payload};
 
+/// An extractor that deserializes a JSON request body.
+///
+/// The request body is consumed and deserialized into `T` using
+/// [`serde_json`]. The target type must implement
+/// [`serde::de::DeserializeOwned`].
+///
+/// `JsonBody<T>` implements [`Deref`] and [`DerefMut`], allowing direct access
+/// to the deserialized value.
+///
+/// # Example
+///
+/// ```
+/// use serde::Deserialize;
+/// use uniroute::{Endpoint, JsonBody};
+///
+/// #[derive(Deserialize)]
+/// struct CreateUser {
+///     username: String,
+/// }
+///
+/// let endpoint = Endpoint::path("/users")
+///     .handler(|body: JsonBody<CreateUser>| async move {
+///         format!("Creating user: {}", body.username)
+///     });
+/// ```
+///
+/// # Errors
+///
+/// Extraction fails if the request body cannot be read or contains invalid
+/// JSON. These errors are returned as [`UnirouteError::Extractor`] or the
+/// corresponding body error.
 pub struct JsonBody<T>(pub T);
 
 impl<T> Deref for JsonBody<T> {
@@ -24,7 +55,7 @@ impl<T> DerefMut for JsonBody<T> {
     }
 }
 
-//  ----- Extract
+// ----- Extract
 
 impl<T> Extract for JsonBody<T>
 where

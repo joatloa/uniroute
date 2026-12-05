@@ -6,6 +6,38 @@ use std::{
 use super::Extract;
 use crate::{error::UnirouteError, request::HttpRequest, types::Payload};
 
+/// An extractor for route path parameters.
+///
+/// Path parameters are deserialized into `T` using [`serde_urlencoded`].
+/// The target type must implement [`serde::de::DeserializeOwned`].
+///
+/// `PathParams<T>` implements [`Deref`] and [`DerefMut`], allowing direct
+/// access to the deserialized value.
+///
+/// # Example
+///
+/// ```
+/// use serde::Deserialize;
+/// use uniroute::{Endpoint, PathParams};
+///
+/// #[derive(Deserialize)]
+/// struct UserPath {
+///     id: u64,
+/// }
+///
+/// let endpoint = Endpoint::path("/users/{id}")
+///     .handler(|path: PathParams<UserPath>| async move {
+///         format!("User ID: {}", path.id)
+///     });
+/// ```
+///
+/// For a route such as `/users/42`, the `id` parameter is deserialized
+/// into the corresponding field of `T`.
+///
+/// # Errors
+///
+/// Extraction fails if the path parameters cannot be serialized or
+/// deserialized into the target type.
 pub struct PathParams<T>(pub T);
 
 impl<T> Deref for PathParams<T> {

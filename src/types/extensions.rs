@@ -5,10 +5,14 @@ use std::{
     hash::{BuildHasherDefault, Hasher},
 };
 
-/// A hasher for `TypeId`s that takes advantage of its known characteristics.
+/// A hasher for [`TypeId`] values.
 ///
-/// Author of `anymap` crate has done research on the topic:
-/// https://github.com/chris-morgan/anymap/blob/2e9a5704/src/lib.rs#L599
+/// `TypeId` values are represented by `u64` hashes, so this hasher stores
+/// the value directly instead of applying a general-purpose hash algorithm.
+/// It is used internally by [`Extensions`] to optimize lookups by type.
+///
+/// This implementation is based on research from the
+/// [`anymap`](https://github.com/chris-morgan/anymap) crate.
 #[derive(Debug, Default)]
 struct NoOpHasher(u64);
 
@@ -26,12 +30,33 @@ impl Hasher for NoOpHasher {
     }
 }
 
-/// A type map for request extensions.
+/// A type map for storing request extensions.
 ///
-/// All entries into this map must be owned types (or static references).
+/// Each value is stored under its [`TypeId`], so only one value of each
+/// concrete type can be present at a time. Values must be `Send + Sync + 'static`.
+///
+/// Extensions are commonly used to attach request-specific data that can
+/// later be retrieved by extractors or request handlers.
+///
+/// # Example
+///
+/// ```
+/// use uniroute::Extensions;
+///
+/// let mut extensions = Extensions::new();
+///
+/// extensions.insert(42_u32);
+/// extensions.insert(String::from("request metadata"));
+///
+/// assert_eq!(extensions.get::<u32>(), Some(&42));
+/// assert_eq!(
+///     extensions.get::<String>().map(String::as_str),
+///     Some("request metadata")
+/// );
+/// ```
 #[derive(Default)]
 pub struct Extensions {
-    // use no-op hasher with a std HashMap with for faster lookups on the small `TypeId` keys
+    // Use a no-op hasher with a standard HashMap for faster lookups on the small TypeId keys.
     map: HashMap<TypeId, Box<dyn Any + Send + Sync>, BuildHasherDefault<NoOpHasher>>,
 }
 
@@ -44,17 +69,21 @@ impl Extensions {
         }
     }
 
-    /// Insert an item into the map.
+    /// Inserts a value into the extensions.
     ///
-    /// If an item of this type was already stored, it will be replaced and returned.
+    /// If a value of the same type is already stored, it is replaced and
+    /// returned. Values of other types are left unchanged.
+    ///
+    /// # Example
     ///
     /// ```
-    /// # use uniroute::Extensions;
-    /// let mut map = Extensions::new();
-    /// assert_eq!(map.insert(""), None);
-    /// assert_eq!(map.insert(1u32), None);
-    /// assert_eq!(map.insert(2u32), Some(1u32));
-    /// assert_eq!(*map.get::<u32>().unwrap(), 2u32);
+    /// use uniroute::Extensions;
+    ///
+    /// let mut extensions = Extensions::new();
+    ///
+    /// assert_eq!(extensions.insert(1_u32), None);
+    /// assert_eq!(extensions.insert(2_u32), Some(1_u32));
+    /// assert_eq!(extensions.get::<u32>(), Some(&2_u32));
     /// ```
     pub fn insert<T: Send + Sync + 'static>(&mut self, val: T) -> Option<T> {
         self.map
@@ -62,27 +91,35 @@ impl Extensions {
             .and_then(downcast_owned)
     }
 
-    /// Check if map contains an item of a given type.
+    /// Checks whether a value of type `T` is stored in the extensions.
+    ///
+    /// # Example
     ///
     /// ```
-    /// # use uniroute::Extensions;
-    /// let mut map = Extensions::new();
-    /// assert!(!map.contains::<u32>());
+    /// use uniroute::Extensions;
     ///
-    /// assert_eq!(map.insert(1u32), None);
-    /// assert!(map.contains::<u32>());
+    /// let mut extensions = Extensions::new();
+    ///
+    /// assert!(!extensions.contains::<u32>());
+    ///
+    /// extensions.insert(1_u32);
+    /// assert!(extensions.contains::<u32>());
     /// ```
     pub fn contains<T: Send + Sync + 'static>(&self) -> bool {
         self.map.contains_key(&TypeId::of::<T>())
     }
 
-    /// Get a reference to an item of a given type.
+    /// Returns a shared reference to the value of type `T`, if present.
+    ///
+    /// # Example
     ///
     /// ```
-    /// # use uniroute::Extensions;
-    /// let mut map = Extensions::new();
-    /// map.insert(1u32);
-    /// assert_eq!(map.get::<u32>(), Some(&1u32));
+    /// use uniroute::Extensions;
+    ///
+    /// let mut extensions = Extensions::new();
+    /// extensions.insert(1_u32);
+    ///
+    /// assert_eq!(extensions.get::<u32>(), Some(&1_u32));
     /// ```
     pub fn get<T: Send + Sync + 'static>(&self) -> Option<&T> {
         self.map
@@ -90,13 +127,21 @@ impl Extensions {
             .and_then(|boxed| boxed.downcast_ref())
     }
 
-    /// Get a mutable reference to an item of a given type.
+    /// Returns a mutable reference to the value of type `T`, if present.
+    ///
+    /// # Example
     ///
     /// ```
-    /// # use uniroute::Extensions;
-    /// let mut map = Extensions::new();
-    /// map.insert(1u32);
-    /// assert_eq!(map.get_mut::<u32>(), Some(&mut 1u32));
+    /// use uniroute::Extensions;
+    ///
+    /// let mut extensions = Extensions::new();
+    /// extensions.insert(1_u32);
+    ///
+    /// if let Some(value) = extensions.get_mut::<u32>() {
+    ///     *value += 1;
+    /// }
+    ///
+    /// assert_eq!(extensions.get::<u32>(), Some(&2_u32));
     /// ```
     pub fn get_mut<T: Send + Sync + 'static>(&mut self) -> Option<&mut T> {
         self.map
@@ -104,37 +149,44 @@ impl Extensions {
             .and_then(|boxed| boxed.downcast_mut())
     }
 
-    /// Inserts the given `value` into the extensions if it is not present, then returns a reference
-    /// to the value in the extensions.
+    /// Returns a mutable reference to the value of type `T`, inserting
+    /// `value` if no value of that type is already present.
+    ///
+    /// If a value of type `T` already exists, the supplied value is discarded.
+    ///
+    /// # Example
     ///
     /// ```
-    /// # use uniroute::Extensions;
-    /// let mut map = Extensions::new();
-    /// assert_eq!(map.get::<Vec<u32>>(), None);
+    /// use uniroute::Extensions;
     ///
-    /// map.get_or_insert(Vec::<u32>::new()).push(1);
-    /// assert_eq!(map.get::<Vec<u32>>(), Some(&vec![1]));
+    /// let mut extensions = Extensions::new();
     ///
-    /// map.get_or_insert(Vec::<u32>::new()).push(2);
-    /// assert_eq!(map.get::<Vec<u32>>(), Some(&vec![1,2]));
+    /// extensions.get_or_insert(Vec::<u32>::new()).push(1);
+    /// extensions.get_or_insert(Vec::<u32>::new()).push(2);
+    ///
+    /// assert_eq!(extensions.get::<Vec<u32>>(), Some(&vec![1, 2]));
     /// ```
     pub fn get_or_insert<T: Send + Sync + 'static>(&mut self, value: T) -> &mut T {
         self.get_or_insert_with(|| value)
     }
 
-    /// Inserts a value computed from `f` into the extensions if the given `value` is not present,
-    /// then returns a reference to the value in the extensions.
+    /// Returns a mutable reference to the value of type `T`, inserting a
+    /// value computed by `default` if no value of that type is already present.
+    ///
+    /// The closure is only called when the extensions do not already contain
+    /// a value of type `T`.
+    ///
+    /// # Example
     ///
     /// ```
-    /// # use uniroute::Extensions;
-    /// let mut map = Extensions::new();
-    /// assert_eq!(map.get::<Vec<u32>>(), None);
+    /// use uniroute::Extensions;
     ///
-    /// map.get_or_insert_with(Vec::<u32>::new).push(1);
-    /// assert_eq!(map.get::<Vec<u32>>(), Some(&vec![1]));
+    /// let mut extensions = Extensions::new();
     ///
-    /// map.get_or_insert_with(Vec::<u32>::new).push(2);
-    /// assert_eq!(map.get::<Vec<u32>>(), Some(&vec![1,2]));
+    /// extensions.get_or_insert_with(Vec::<u32>::new).push(1);
+    /// extensions.get_or_insert_with(Vec::<u32>::new).push(2);
+    ///
+    /// assert_eq!(extensions.get::<Vec<u32>>(), Some(&vec![1, 2]));
     /// ```
     pub fn get_or_insert_with<T: Send + Sync + 'static, F: FnOnce() -> T>(
         &mut self,
@@ -147,42 +199,48 @@ impl Extensions {
             .expect("Extensions map should now contain a T value")
     }
 
-    /// Remove an item from the map of a given type.
+    /// Removes and returns the value of type `T`, if present.
     ///
-    /// If an item of this type was already stored, it will be returned.
+    /// Values of other types are left unchanged.
+    ///
+    /// # Example
     ///
     /// ```
-    /// # use uniroute::Extensions;
-    /// let mut map = Extensions::new();
+    /// use uniroute::Extensions;
     ///
-    /// map.insert(1u32);
-    /// assert_eq!(map.get::<u32>(), Some(&1u32));
+    /// let mut extensions = Extensions::new();
+    /// extensions.insert(1_u32);
     ///
-    /// assert_eq!(map.remove::<u32>(), Some(1u32));
-    /// assert!(!map.contains::<u32>());
+    /// assert_eq!(extensions.remove::<u32>(), Some(1_u32));
+    /// assert!(!extensions.contains::<u32>());
     /// ```
     pub fn remove<T: Send + Sync + 'static>(&mut self) -> Option<T> {
         self.map.remove(&TypeId::of::<T>()).and_then(downcast_owned)
     }
 
-    /// Clear the `Extensions` of all inserted extensions.
+    /// Removes all values from the extensions.
+    ///
+    /// # Example
     ///
     /// ```
-    /// # use uniroute::Extensions;
-    /// let mut map = Extensions::new();
+    /// use uniroute::Extensions;
     ///
-    /// map.insert(1u32);
-    /// assert!(map.contains::<u32>());
+    /// let mut extensions = Extensions::new();
+    /// extensions.insert(1_u32);
     ///
-    /// map.clear();
-    /// assert!(!map.contains::<u32>());
+    /// extensions.clear();
+    ///
+    /// assert!(!extensions.contains::<u32>());
     /// ```
     #[inline]
     pub fn clear(&mut self) {
         self.map.clear();
     }
 
-    /// Extends self with the items from another `Extensions`.
+    /// Moves all values from `other` into these extensions.
+    ///
+    /// If both maps contain a value of the same type, the value from
+    /// `other` replaces the existing value.
     pub fn extend(&mut self, other: Extensions) {
         self.map.extend(other.map);
     }
