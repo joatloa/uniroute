@@ -2997,6 +2997,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "uniroute-rocket-example"
+version = "0.1.0"
+dependencies = [
+ "rocket",
+ "serde",
+ "serde_json",
+ "tokio",
+ "uniroute",
+]
+
+[[package]]
 name = "untrusted"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

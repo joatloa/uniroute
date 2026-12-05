@@ -718,7 +718,7 @@ impl Router {
     /// # Example
     ///
     /// ```
-    /// use uniroute::{Router, utoipa::OpenApi};
+    /// use uniroute::{Router, OpenApi};
     ///
     /// #[derive(OpenApi)]
     /// #[openapi()]

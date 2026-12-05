@@ -5,6 +5,11 @@
 //!
 //! Each adapter is available behind its corresponding Cargo feature.
 
+// ---------- Shared Bridge
+
+#[cfg(any(feature = "axum", feature = "rocket"))]
+mod bridge;
+
 // ---------- Actix Web
 
 /// Integration with the Actix Web framework.
@@ -20,3 +25,11 @@ pub mod actix_adapter;
 /// Enable the `axum` Cargo feature to use this module.
 #[cfg(feature = "axum")]
 pub mod axum_adapter;
+
+// ---------- Rocket
+
+/// Integration with the Rocket framework.
+///
+/// Enable the `rocket` Cargo feature to use this module.
+#[cfg(feature = "rocket")]
+pub mod rocket_adapter;

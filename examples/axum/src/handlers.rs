@@ -1,8 +1,8 @@
 use serde::Deserialize;
 
 use uniroute::{
-    HttpResponse,
     extract::{Path, Query, WorkerData},
+    HttpResponse,
 };
 
 use crate::router::{AppConfig, TodoStore};
@@ -10,7 +10,7 @@ use crate::router::{AppConfig, TodoStore};
 // -------------------- Uniroute Handlers --------------------
 
 // -------- Health
-pub async fn health(config: WorkerData<AppConfig>) -> HttpResponse {
+pub async fn health(config: SharedData<AppConfig>) -> HttpResponse {
     HttpResponse::Ok()
         .json(&serde_json::json!({
             "status": "ok",

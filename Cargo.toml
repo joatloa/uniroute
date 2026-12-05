@@ -17,6 +17,7 @@ exclude = [
 members = [
     "examples/actix-web",
     "examples/axum",
+    "examples/rocket",
     "examples/openapi-manual",
     "examples/openapi-macros"
 ]
@@ -55,8 +56,8 @@ actix-web = { version = "4", optional = true }
 axum = { version = "0.8", optional = true }
 rocket = { version = "0.5", optional = true }
 
-# Axum adapter runtime
-tokio = { version = "1", features = ["macros", "net", "rt", "sync"], optional = true }
+# Axum and Rocket adapter runtime
+tokio = { version = "1", features = ["macros", "net", "rt", "sync", "io-util"], optional = true }
 
 [dev-dependencies]
 criterion = { version = "0.5", features = ["async_tokio"] }
@@ -65,15 +66,15 @@ tower = { version = "0.5", features = ["util"] }
 reqwest = { version = "0.13.5", features = ["json"] }
 
 [features]
-default = ["axum"]
+default = []
 actix = ["dep:actix-web"]
 axum = ["dep:axum", "dep:tokio"]
-rocket = ["dep:rocket"]
+rocket = ["dep:rocket", "dep:tokio"]
 
 [[bench]]
 name = "adapters"
 harness = false
-required-features = ["actix", "axum"]
+required-features = ["actix", "axum", "rocket"]
 
 [[test]]
 name = "router"
@@ -114,6 +115,11 @@ required-features = ["actix"]
 name = "axum_adapter"
 path = "tests/adapters/axum.rs"
 required-features = ["axum"]
+
+[[test]]
+name = "rocket_adapter"
+path = "tests/adapters/rocket.rs"
+required-features = ["rocket"]
 
 [[test]]
 name = "responses"

@@ -20,11 +20,13 @@ It separates request handling from the underlying server, allowing you to build 
 - **Centralized error handling** — configure a handler for errors returned by the request pipeline.
 - **OpenAPI generation** — generate OpenAPI documents from endpoint metadata and Utoipa definitions.
 - **API reference** — serve an interactive API reference using Scalar.
-- **Actix Web adapter** — integrate Uniroute with Actix Web.
+- **Multiple server adapters** — integrate with Actix Web, Axum, and Rocket.
 
 ## Installation
 
-Add Uniroute to your `Cargo.toml`:
+Add Uniroute to your `Cargo.toml` and enable the adapter feature for your HTTP server.
+
+For example, with Actix Web:
 
 ```toml
 [dependencies]
@@ -34,9 +36,37 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ```
 
-The `actix` feature enables the Actix Web adapter.
+For Axum:
 
-If you only need the backend-independent components, you can omit the adapter feature:
+```toml
+[dependencies]
+uniroute = { version = "0.1", features = ["axum"] }
+axum = "0.8"
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+```
+
+For Rocket:
+
+```toml
+[dependencies]
+uniroute = { version = "0.1", features = ["rocket"] }
+rocket = "0.5"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+```
+
+You can enable multiple adapters by combining features:
+
+```toml
+uniroute = {
+    version = "0.1",
+    features = ["actix", "axum", "rocket"]
+}
+```
+
+If you only need the backend-independent components, omit the adapter features:
 
 ```toml
 [dependencies]
@@ -50,7 +80,7 @@ The following example creates a small HTTP server using Uniroute and Actix Web.
 ```rust
 use actix_web::{web, App, HttpServer};
 use uniroute::{
-    adapters::actix,
+    adapters::actix_adapter,
     Endpoint,
     HttpResponse,
     Method,
@@ -72,14 +102,15 @@ async fn main() -> std::io::Result<()> {
             Endpoint::path("/")
                 .method(Method::GET)
                 .handler(hello),
-        );
+        )
+        .unwrap();
 
     HttpServer::new(move || {
         let router = web::Data::new(router.worker());
 
         App::new()
             .app_data(router)
-            .default_service(web::route().to(actix::handler))
+            .default_service(web::route().to(actix_adapter::handler))
     })
     .bind(("127.0.0.1", 8080))?
     .run()
@@ -398,25 +429,95 @@ OpenApiConfig::new("My API", "1.0.0")
 
 You can also disable OpenAPI routes entirely with `disabled()`.
 
-## Actix Web Integration
+## Adapters
 
-Uniroute currently provides an Actix Web adapter.
+Uniroute is independent of the HTTP server used to accept connections. Adapters translate framework-specific requests and responses into Uniroute's backend-independent request and response types.
 
-The adapter translates incoming Actix requests into Uniroute requests and converts Uniroute responses back into Actix responses.
+The following adapters are available:
 
-A worker router should be initialized inside the Actix worker factory:
+| Adapter | Cargo feature | Framework |
+|---|---|---|
+| Actix Web | `actix` | Actix Web 4 |
+| Axum | `axum` | Axum 0.8 |
+| Rocket | `rocket` | Rocket 0.5 |
+
+### Actix Web
+
+The Actix Web adapter uses Actix's default service to forward requests to Uniroute.
 
 ```rust
+use actix_web::{web, App, HttpServer};
+use uniroute::adapters::actix_adapter;
+
 HttpServer::new(move || {
-    let router = web::Data::new(router.worker());
+    let worker = web::Data::new(router.worker());
 
     App::new()
-        .app_data(router)
-        .default_service(web::route().to(actix::handler))
+        .app_data(worker)
+        .default_service(web::route().to(actix_adapter::handler))
 })
 ```
 
-This ensures worker-local application data is initialized independently for each worker.
+Initialize the worker router inside the server factory. This ensures worker-local application data is initialized independently for each Actix worker.
+
+Native Actix routes can be registered alongside the Uniroute default service.
+
+### Axum
+
+The Axum adapter accepts an existing Axum application and a Uniroute router. Requests handled by native Axum routes remain in Axum; requests reaching the fallback are forwarded to Uniroute.
+
+```rust
+use axum::{routing::get, Router as AxumRouter};
+use tokio::net::TcpListener;
+use uniroute::adapters::axum_adapter;
+
+#[tokio::main]
+async fn main() -> std::io::Result<()> {
+    let router = /* configure Uniroute router */;
+
+    let app = AxumRouter::new()
+        .route("/health", get(|| async { "OK" }))
+        .fallback(axum_adapter::handler);
+
+    let listener = TcpListener::bind("127.0.0.1:8080").await?;
+
+    axum_adapter::serve(listener, app, router).await
+}
+```
+
+The adapter manages the local task set required by Uniroute's worker. This allows Uniroute handlers and middleware to use non-`Send` futures and worker-local application data without requiring the application to manage a `LocalSet` itself.
+
+### Rocket
+
+The Rocket adapter mounts Uniroute fallback routes alongside native Rocket routes.
+
+```rust
+use rocket::{Build, Rocket};
+use uniroute::{adapters::rocket_adapter, Router};
+
+#[rocket::main]
+async fn main() -> Result<(), rocket::Error> {
+    let router = /* configure Uniroute router */;
+
+    let rocket: Rocket<Build> = rocket::build();
+
+    rocket_adapter::serve(rocket, router).await?;
+
+    Ok(())
+}
+```
+
+The adapter runs Uniroute's local worker on a dedicated thread. This allows Rocket to retain its normal asynchronous server lifecycle while Uniroute supports non-`Send` handlers, middleware, and worker-local state.
+
+Native Rocket routes take precedence over the Uniroute fallback routes.
+
+Rocket request bodies are read using Rocket's configured `limits.bytes` setting.
+
+### Adapter Architecture
+
+All adapters provide the same Uniroute routing and handler behavior while adapting the HTTP server integration.
+
+The adapters share the internal request-processing bridge where applicable, while keeping framework-specific request extraction, body streaming, response conversion, and server lifecycle management in their respective modules.
 
 ## Examples
 
@@ -425,6 +526,8 @@ The repository includes runnable examples:
 | Example | Description |
 |---|---|
 | [`examples/actix-web`](examples/actix-web) | Basic Actix Web integration. |
+| [`examples/axum`](examples/axum) | Basic Axum integration. |
+| [`examples/rocket`](examples/rocket) | Basic Rocket integration. |
 | [`examples/openapi-manual`](examples/openapi-manual) | OpenAPI documentation using manual endpoint metadata. |
 | [`examples/openapi-macros`](examples/openapi-macros) | OpenAPI documentation using Utoipa macros. |
 
@@ -444,7 +547,7 @@ Run the test suite with all features enabled:
 cargo test --all-features
 ```
 
-The integration tests cover routing, handlers, extractors, middleware, hooks, application data, responses, OpenAPI generation, and the Actix adapter.
+The integration tests cover routing, handlers, extractors, middleware, hooks, application data, responses, OpenAPI generation, and the available server adapters.
 
 ## Benchmarks
 
@@ -456,7 +559,7 @@ Run the benchmarks with:
 cargo bench --all-features --bench adapters
 ```
 
-The benchmarks are intended to compare the cost of using Uniroute through its adapter against using the underlying framework directly.
+The benchmarks compare the cost of using Uniroute through its adapters against using the underlying frameworks directly.
 
 ## Project Status
 
@@ -464,9 +567,7 @@ Uniroute is currently at its initial `0.1.0` release.
 
 The public API and internal architecture may evolve as the project develops.
 
-The current implementation includes the core routing and request-handling functionality, the Actix Web adapter, and OpenAPI integration.
-
-Other adapter feature flags may be present, but should not be considered supported integrations until their implementations are available.
+The current implementation includes the core routing and request-handling functionality, Actix Web, Axum, and Rocket adapters, and OpenAPI integration.
 
 ## License
 

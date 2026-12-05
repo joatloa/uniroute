@@ -14,7 +14,7 @@ use serde::Serialize;
 use tokio::{net::TcpListener as TokioTcpListener, runtime::Runtime};
 use uniroute::{
     Endpoint, Router,
-    adapters::{actix_adapter, axum_adapter},
+    adapters::{actix_adapter, axum_adapter, rocket_adapter},
 };
 
 // -------------------- JSON Benchmark --------------------
@@ -193,6 +193,83 @@ fn spawn_axum_adapter_server() -> SocketAddr {
     receiver.recv().unwrap()
 }
 
+// -------------------- Rocket Servers --------------------
+
+#[rocket::get("/ready")]
+fn rocket_ready() -> &'static str {
+    "ready"
+}
+
+#[rocket::get("/bench")]
+fn rocket_bench() -> &'static str {
+    "ok"
+}
+
+#[rocket::get("/json")]
+fn rocket_json() -> String {
+    json_payload()
+}
+
+fn rocket_figment(port: u16) -> rocket::figment::Figment {
+    rocket::Config::figment()
+        .merge(("address", "127.0.0.1"))
+        .merge(("port", port))
+}
+
+fn spawn_rocket_native_server() -> SocketAddr {
+    // ----- Listener
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    drop(listener);
+
+    // ----- Server
+    thread::spawn(move || {
+        let runtime = Runtime::new().unwrap();
+
+        let rocket = rocket::custom(rocket_figment(address.port())).mount(
+            "/",
+            rocket::routes![rocket_ready, rocket_bench, rocket_json],
+        );
+
+        runtime.block_on(rocket.launch()).unwrap();
+    });
+
+    address
+}
+
+fn spawn_rocket_adapter_server() -> SocketAddr {
+    // ----- Listener
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    drop(listener);
+
+    // ----- Uniroute Router
+    let router = Router::new()
+        .endpoints(vec![
+            Endpoint::path("/bench")
+                .method(Method::GET)
+                .handler(|| async { "ok" }),
+            Endpoint::path("/json")
+                .method(Method::GET)
+                .handler(|| async { json_payload() }),
+        ])
+        .unwrap();
+
+    // ----- Server
+    thread::spawn(move || {
+        let runtime = Runtime::new().unwrap();
+
+        let rocket = rocket::custom(rocket_figment(address.port()))
+            .mount("/", rocket::routes![rocket_ready]);
+
+        runtime
+            .block_on(rocket_adapter::serve(rocket, router))
+            .unwrap();
+    });
+
+    address
+}
+
 // -------------------- Single Request Benchmarks --------------------
 fn adapter_comparison(
     c: &mut Criterion,
@@ -202,6 +279,8 @@ fn adapter_comparison(
     actix_adapted: SocketAddr,
     axum_native: SocketAddr,
     axum_adapted: SocketAddr,
+    rocket_native: SocketAddr,
+    rocket_adapted: SocketAddr,
 ) {
     // ----- Benchmark
     let mut group = c.benchmark_group("adapter_overhead");
@@ -254,6 +333,30 @@ fn adapter_comparison(
         })
     });
 
+    group.bench_function("rocket_native", |b| {
+        b.to_async(runtime).iter(|| async {
+            let response = client
+                .get(format!("http://{rocket_native}/bench"))
+                .send()
+                .await
+                .unwrap();
+
+            let _ = response.bytes().await.unwrap();
+        })
+    });
+
+    group.bench_function("uniroute_rocket_adapter", |b| {
+        b.to_async(runtime).iter(|| async {
+            let response = client
+                .get(format!("http://{rocket_adapted}/bench"))
+                .send()
+                .await
+                .unwrap();
+
+            let _ = response.bytes().await.unwrap();
+        })
+    });
+
     group.finish();
 }
 
@@ -265,6 +368,8 @@ fn json_comparison(
     actix_adapted: SocketAddr,
     axum_native: SocketAddr,
     axum_adapted: SocketAddr,
+    rocket_native: SocketAddr,
+    rocket_adapted: SocketAddr,
 ) {
     // ----- Benchmark
     let mut group = c.benchmark_group("json_overhead");
@@ -315,6 +420,34 @@ fn json_comparison(
         b.to_async(runtime).iter(|| async {
             let response = client
                 .get(format!("http://{axum_adapted}/json"))
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+
+            let _ = response.bytes().await.unwrap();
+        })
+    });
+
+    group.bench_function("rocket_native", |b| {
+        b.to_async(runtime).iter(|| async {
+            let response = client
+                .get(format!("http://{rocket_native}/json"))
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+
+            let _ = response.bytes().await.unwrap();
+        })
+    });
+
+    group.bench_function("uniroute_rocket_adapter", |b| {
+        b.to_async(runtime).iter(|| async {
+            let response = client
+                .get(format!("http://{rocket_adapted}/json"))
                 .send()
                 .await
                 .unwrap()
@@ -389,8 +522,18 @@ fn adapter_benchmarks(c: &mut Criterion) {
     let axum_native = spawn_axum_native_server();
     let axum_adapted = spawn_axum_adapter_server();
 
+    let rocket_native = spawn_rocket_native_server();
+    let rocket_adapted = spawn_rocket_adapter_server();
+
     // ----- Wait for Servers
-    for address in [actix_native, actix_adapted, axum_native, axum_adapted] {
+    for address in [
+        actix_native,
+        actix_adapted,
+        axum_native,
+        axum_adapted,
+        rocket_native,
+        rocket_adapted,
+    ] {
         wait_until_ready(&runtime, &client, address);
     }
 
@@ -403,6 +546,8 @@ fn adapter_benchmarks(c: &mut Criterion) {
         actix_adapted,
         axum_native,
         axum_adapted,
+        rocket_native,
+        rocket_adapted,
     );
 
     json_comparison(
@@ -413,9 +558,12 @@ fn adapter_benchmarks(c: &mut Criterion) {
         actix_adapted,
         axum_native,
         axum_adapted,
+        rocket_native,
+        rocket_adapted,
     );
 
     // ----- Concurrent Plain Text Benchmarks
+
     concurrent_comparison(
         c,
         &runtime,
@@ -434,6 +582,7 @@ fn adapter_benchmarks(c: &mut Criterion) {
         actix_adapted,
         "/bench",
     );
+
     concurrent_comparison(
         c,
         &runtime,
@@ -450,10 +599,30 @@ fn adapter_benchmarks(c: &mut Criterion) {
         "concurrency",
         "uniroute_axum_adapter",
         axum_adapted,
+        "/bench",
+    );
+
+    concurrent_comparison(
+        c,
+        &runtime,
+        &client,
+        "concurrency",
+        "rocket_native",
+        rocket_native,
+        "/bench",
+    );
+    concurrent_comparison(
+        c,
+        &runtime,
+        &client,
+        "concurrency",
+        "uniroute_rocket_adapter",
+        rocket_adapted,
         "/bench",
     );
 
     // ----- Concurrent JSON Benchmarks
+
     concurrent_comparison(
         c,
         &runtime,
@@ -472,6 +641,7 @@ fn adapter_benchmarks(c: &mut Criterion) {
         actix_adapted,
         "/json",
     );
+
     concurrent_comparison(
         c,
         &runtime,
@@ -488,6 +658,25 @@ fn adapter_benchmarks(c: &mut Criterion) {
         "json_concurrency",
         "uniroute_axum_adapter",
         axum_adapted,
+        "/json",
+    );
+
+    concurrent_comparison(
+        c,
+        &runtime,
+        &client,
+        "json_concurrency",
+        "rocket_native",
+        rocket_native,
+        "/json",
+    );
+    concurrent_comparison(
+        c,
+        &runtime,
+        &client,
+        "json_concurrency",
+        "uniroute_rocket_adapter",
+        rocket_adapted,
         "/json",
     );
 }

@@ -289,7 +289,7 @@ impl Endpoint {
     /// # Example
     ///
     /// ```
-    /// use uniroute::{Endpoint, utoipa};
+    /// use uniroute::{Endpoint};
     ///
     /// pub struct GetTodo;
     ///
