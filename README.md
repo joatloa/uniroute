@@ -6,7 +6,35 @@ Uniroute provides a common foundation for defining HTTP routes, handlers, extrac
 
 It separates request handling from the underlying server, allowing you to build your application around a consistent API and integrate it with a supported server through an adapter.
 
-> **Version:** 0.1.0
+## Table of Contents
+
+- [Features](#features)
+- [Installation](#installation)
+- [Quick Start](#quick-start)
+- [Routing](#routing)
+- [Handlers](#handlers)
+- [Extractors](#extractors)
+  - [JSON](#json)
+  - [Path Parameters](#path-parameters)
+  - [Query Parameters](#query-parameters)
+- [Application Data](#application-data)
+  - [Shared Data](#shared-data)
+  - [Worker-Local Data](#worker-local-data)
+- [Middleware](#middleware)
+- [Request and Response Hooks](#request-and-response-hooks)
+- [OpenAPI](#openapi)
+  - [Manual OpenAPI Metadata](#manual-openapi-metadata)
+  - [Utoipa Integration](#utoipa-integration)
+  - [OpenAPI Configuration](#openapi-configuration)
+- [Adapters](#adapters)
+  - [Actix Web](#actix-web)
+  - [Axum](#axum)
+  - [Rocket](#rocket)
+  - [Adapter Architecture](#adapter-architecture)
+- [Examples](#examples)
+- [Testing](#testing)
+- [Benchmarks](#benchmarks)
+- [License](#license)
 
 ## Features
 
@@ -30,7 +58,7 @@ For example, with Actix Web:
 
 ```toml
 [dependencies]
-uniroute = { version = "0.1", features = ["actix"] }
+uniroute = { version = "0.1.1", features = ["actix"] }
 actix-web = "4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -40,7 +68,7 @@ For Axum:
 
 ```toml
 [dependencies]
-uniroute = { version = "0.1", features = ["axum"] }
+uniroute = { version = "0.1.1", features = ["axum"] }
 axum = "0.8"
 tokio = { version = "1", features = ["full"] }
 serde = { version = "1", features = ["derive"] }
@@ -51,7 +79,7 @@ For Rocket:
 
 ```toml
 [dependencies]
-uniroute = { version = "0.1", features = ["rocket"] }
+uniroute = { version = "0.1.1", features = ["rocket"] }
 rocket = "0.5"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -61,7 +89,7 @@ You can enable multiple adapters by combining features:
 
 ```toml
 uniroute = {
-    version = "0.1",
+    version = "0.1.1",
     features = ["actix", "axum", "rocket"]
 }
 ```
@@ -70,7 +98,7 @@ If you only need the backend-independent components, omit the adapter features:
 
 ```toml
 [dependencies]
-uniroute = "0.1"
+uniroute = "0.1.1"
 ```
 
 ## Quick Start
@@ -560,14 +588,6 @@ cargo bench --all-features --bench adapters
 ```
 
 The benchmarks compare the cost of using Uniroute through its adapters against using the underlying frameworks directly.
-
-## Project Status
-
-Uniroute is currently at its initial `0.1.0` release.
-
-The public API and internal architecture may evolve as the project develops.
-
-The current implementation includes the core routing and request-handling functionality, Actix Web, Axum, and Rocket adapters, and OpenAPI integration.
 
 ## License
 
