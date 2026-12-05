@@ -32,7 +32,7 @@ pub use endpoint::{Endpoint, EndpointOptions};
 // ----- Router
 
 pub mod router;
-pub use router::Router;
+pub use router::{RouteError, Router};
 
 // ----- Types
 
@@ -49,3 +49,7 @@ pub use types::{
 
 pub mod error;
 pub use error::{BoxError, Result, UnirouteError};
+
+// ----- Openapi
+
+pub(crate) mod openapi;

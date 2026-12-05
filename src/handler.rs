@@ -1,6 +1,7 @@
 use std::{future::Future, pin::Pin};
 
 use bytes::Bytes;
+use http::Method;
 
 use crate::{
     HttpResponse, ToResponse,
@@ -56,6 +57,7 @@ factory_tuple! { A B C D E F G H I J K L }
 // ---------------- Erased Handler ----------------
 pub(crate) trait ErasedHandler: Send + Sync {
     fn call<'a>(&'a self, req: &'a HttpRequest, payload: &'a mut Payload) -> HandlerFuture<'a>;
+    fn clone_box(&self) -> Box<dyn ErasedHandler>;
 }
 
 pub(crate) struct HandlerAdapter<F, Args> {
@@ -63,7 +65,10 @@ pub(crate) struct HandlerAdapter<F, Args> {
     _args: std::marker::PhantomData<fn() -> Args>,
 }
 
-impl<F, Args> HandlerAdapter<F, Args> {
+impl<F, Args> HandlerAdapter<F, Args>
+where
+    F: Clone + Send + Sync + 'static,
+{
     pub fn new(handler: F) -> Self {
         Self {
             handler,
@@ -75,7 +80,7 @@ impl<F, Args> HandlerAdapter<F, Args> {
 impl<F, Args, R> ErasedHandler for HandlerAdapter<F, Args>
 where
     F: Handler<Args> + Send + Sync,
-    Args: Extract,
+    Args: Extract + 'static,
     Args::Error: Into<UnirouteError>,
     R: ToResponse + 'static,
     F: Handler<Args, Output = R>,
@@ -97,4 +102,17 @@ where
             )))
         })
     }
+    fn clone_box(&self) -> Box<dyn ErasedHandler> {
+        Box::new(Self {
+            handler: self.handler.clone(),
+            _args: std::marker::PhantomData,
+        })
+    }
+}
+
+// -------------------- Router utilities --------------------
+pub(crate) enum HandlerMatch<'a> {
+    Found(&'a dyn ErasedHandler),
+    MethodNotAllowed(Vec<Method>),
+    NotFound,
 }
