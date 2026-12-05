@@ -402,17 +402,15 @@ impl Router {
     ///
     /// let router = Router::new()
     ///     .on_error(|error, request: HttpRequest| async move {
-    ///         let status = match error {
-    ///             UnirouteError::Extractor(_) |
-    ///             UnirouteError::Deserialization(_) => StatusCode::BAD_REQUEST,
-    ///             _ => StatusCode::INTERNAL_SERVER_ERROR,
-    ///         };
+    ///         let body = json!({
+    ///            "error": error.to_string(),
+    ///            "path": request.path(),
+    ///         });
     ///
-    ///         HttpResponse::build(status).json(json!({
-    ///             "error": error.to_string(),
-    ///             "path": request.path(),
-    ///         }))
-    ///     });
+    ///         HttpResponse::InternalServerError()
+    ///             .json(&body)
+    ///             .expect("failed to serialize error response")
+    /// });
     /// ```
     pub fn on_error<F, Fut>(mut self, handler: F) -> Self
     where

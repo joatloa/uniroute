@@ -2,6 +2,7 @@ use std::borrow::Cow;
 
 use bytes::{Bytes, BytesMut};
 use http::Response;
+use http_body_util::Full;
 
 use crate::{HttpResponse, types::EitherBody};
 
@@ -137,23 +138,31 @@ impl_body_responder!(Bytes);
 
 /// Implements `ToResponse` for text response bodies.
 ///
-/// These types are returned with the `text/plain; charset=utf-8` content type.
+/// These types are returned with the `text/plain; charset=utf-8` content type
+/// and use `Bytes` as their underlying HTTP body.
 macro_rules! impl_string_responder {
-    ($res:ty) => {
+    ($res:ty, $bytes:expr) => {
         impl ToResponse for $res {
-            type Body = Self;
+            type Body = Full<Bytes>;
 
             #[inline]
             fn to_response(self) -> HttpResponse<Self::Body> {
-                response_with_content_type(self, "text/plain; charset=utf-8")
+                let body: Bytes = ($bytes)(self);
+
+                response_with_content_type(Full::new(body), "text/plain; charset=utf-8")
             }
         }
     };
 }
 
-impl_string_responder!(String);
-impl_string_responder!(&'static str);
-impl_string_responder!(Cow<'static, str>);
+impl_string_responder!(String, Bytes::from);
+impl_string_responder!(&'static str, |value: &'static str| Bytes::from_static(
+    value.as_bytes()
+));
+impl_string_responder!(Cow<'static, str>, |value: Cow<'static, str>| match value {
+    Cow::Borrowed(value) => Bytes::from_static(value.as_bytes()),
+    Cow::Owned(value) => Bytes::from(value),
+});
 
 // ----- Conversions
 

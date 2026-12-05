@@ -28,7 +28,7 @@ use crate::{error::UnirouteError, request::HttpRequest, types::Payload};
 /// let endpoint = Endpoint::path("/")
 ///     .handler(|counter: AppData<RefCell<usize>>| async move {
 ///         *counter.borrow_mut() += 1;
-///         *counter.borrow()
+///         counter.borrow().to_string()
 ///     });
 /// ```
 pub enum AppData<T> {
