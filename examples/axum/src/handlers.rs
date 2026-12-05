@@ -1,7 +1,7 @@
 use serde::Deserialize;
 
 use uniroute::{
-    extract::{Path, Query, WorkerData},
+    extract::{Path, Query, SharedData, WorkerData},
     HttpResponse,
 };
 

@@ -31,7 +31,7 @@ use crate::{UnirouteError, request::HttpRequest, types::Payload};
 /// reference to the request and mutable access to the request payload,
 /// and returns a future resolving to the extracted value.
 ///
-/// The payload is mutable because some extractors, such as [`JsonBody`],
+/// The payload is mutable because some extractors, such as [`Json`],
 /// consume the request body. Extractors that only access request metadata
 /// do not need to consume it.
 ///
