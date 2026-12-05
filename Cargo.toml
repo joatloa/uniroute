@@ -1,9 +1,17 @@
+
 [package]
 name = "uniroute"
 version = "0.1.0"
 edition = "2024"
-autotests = false
-autobenches = false
+description = "A lightweight, backend-independent HTTP routing and handler framework for Rust."
+readme = "README.md"
+repository = "https://github.com/joatloa/uniroute"
+license = "MIT"
+exclude = [
+    "tests/**",
+    "benches/**",
+    "examples/**"
+]
 
 [workspace]
 members = [
@@ -43,6 +51,8 @@ utoipa = "6.0.0"
 
 # HTTP server adapters
 actix-web = { version = "4", optional = true }
+axum = { version = "0.8", optional = true }
+rocket = { version = "0.5", optional = true }
 
 [dev-dependencies]
 criterion = { version = "0.5", features = ["async_tokio"] }
@@ -51,8 +61,8 @@ tokio = { version = "1", features = ["rt-multi-thread"] }
 [features]
 default = []
 actix = ["dep:actix-web"]
-axum = []
-rocket = []
+axum = ["dep:axum"]
+rocket = ["dep:rocket"]
 
 [[bench]]
 name = "adapters"
