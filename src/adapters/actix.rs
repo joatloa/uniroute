@@ -7,8 +7,9 @@ use http_body::Frame;
 use http_body_util::{BodyExt, StreamBody};
 
 use crate::{
-    HttpRequest, HttpResponse, Router,
+    HttpRequest, HttpResponse,
     error::UnirouteError,
+    router::WorkerRouter,
     types::{BoxBody, Payload},
 };
 
@@ -160,17 +161,13 @@ fn into_actix_response(response: HttpResponse<BoxBody>) -> actix_web::Result<Act
 /// .await
 /// ```
 pub async fn handler(
-    router: web::Data<Router>,
+    router: web::Data<WorkerRouter>,
     request: ActixHttpRequest,
     payload: web::Payload,
 ) -> actix_web::Result<ActixHttpResponse> {
     let (parts, payload) = into_request(request, payload).map_err(ErrorInternalServerError)?;
 
-    let request = HttpRequest::new(
-        parts,
-        router.extensions.clone(),
-        std::collections::HashMap::new(),
-    );
+    let request = HttpRequest::new(parts, router.app_data(), std::collections::HashMap::new());
 
     match router
         .handle(request, payload)

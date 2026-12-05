@@ -10,6 +10,15 @@ mod extensions;
 /// A type map for storing request extensions.
 pub use extensions::Extensions;
 
+// ---------- App Data
+
+mod shared_app_data;
+
+pub(crate) use shared_app_data::SharedAppData;
+
+/// A type map for storing request app_data.
+pub use shared_app_data::AppDataFactory;
+
 // ---------- Body
 
 mod body;

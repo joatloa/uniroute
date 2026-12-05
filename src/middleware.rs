@@ -99,7 +99,7 @@ impl<F> MiddlewareAdapter<F> {
 
 impl<F, Fut> ErasedMiddleware for MiddlewareAdapter<F>
 where
-    F: Fn(HttpRequest, Payload, Next) -> Fut + Clone + Send + Sync + 'static,
+    F: FnOnce(HttpRequest, Payload, Next) -> Fut + Clone + Send + Sync + 'static,
     Fut: Future<Output = Result<HttpResponse<BoxBody>, UnirouteError>> + 'static,
 {
     fn call(

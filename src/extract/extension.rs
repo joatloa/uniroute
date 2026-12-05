@@ -52,7 +52,7 @@ impl<T> DerefMut for Extension<T> {
 
 impl<T> Extract for Extension<T>
 where
-    T: Clone + Send + Sync + 'static,
+    T: Clone + 'static,
 {
     type Error = UnirouteError;
     type Future = Ready<Result<Self, Self::Error>>;

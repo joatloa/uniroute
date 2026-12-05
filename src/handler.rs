@@ -1,6 +1,7 @@
 use std::{future::Future, pin::Pin};
 
 use bytes::Bytes;
+use http_body::Body;
 
 use crate::{
     HttpResponse, ToResponse,
@@ -138,8 +139,8 @@ where
     Args::Error: Into<UnirouteError>,
     R: ToResponse + 'static,
     F: Handler<Args, Output = R>,
-    R::Body: http_body::Body<Data = Bytes> + 'static,
-    <R::Body as http_body::Body>::Error: Into<UnirouteError>,
+    R::Body: Body<Data = Bytes> + 'static,
+    <R::Body as Body>::Error: Into<UnirouteError>,
 {
     /// Extracts the handler arguments, invokes the handler, and converts
     /// its output into a response with a boxed body.

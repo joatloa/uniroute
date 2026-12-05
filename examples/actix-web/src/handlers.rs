@@ -8,7 +8,7 @@ use uniroute::{
 use crate::router::{AppConfig, TodoStore};
 
 // -------- Health
-pub async fn health(AppData(config): AppData<AppConfig>) -> HttpResponse {
+pub async fn health(config: AppData<AppConfig>) -> HttpResponse {
     HttpResponse::Ok()
         .json(&serde_json::json!({
             "status": "ok",
@@ -25,7 +25,7 @@ pub struct TodoPath {
 }
 pub async fn get_todo(
     PathParams(path): PathParams<TodoPath>,
-    AppData(store): AppData<TodoStore>,
+    store: AppData<TodoStore>,
 ) -> HttpResponse {
     match store.todos.iter().find(|todo| todo.id == path.id) {
         Some(todo) => HttpResponse::Ok()
@@ -51,7 +51,7 @@ pub struct TodoQuery {
 }
 pub async fn list_todos(
     QueryParams(query): QueryParams<TodoQuery>,
-    AppData(store): AppData<TodoStore>,
+    store: AppData<TodoStore>,
 ) -> HttpResponse {
     let todos: Vec<_> = store
         .todos

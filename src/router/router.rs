@@ -1,51 +1,23 @@
-use std::{collections::HashMap, future::Future, sync::Arc};
+use std::{collections::HashMap, future::Future, rc::Rc, sync::Arc};
 
-use http::{HeaderValue, Method, header::ALLOW};
+use http::Method;
 use matchit::Router as PathRouter;
 use serde_json::{Map, Value};
 use utoipa::openapi::{Info, OpenApi, Paths};
 
 use crate::{
-    Endpoint, Extensions, HttpRequest, HttpResponse, Next,
+    Endpoint, Extensions, HttpRequest, HttpResponse, Next, RouteError,
     endpoint::OpenApiMetadata,
     error::UnirouteError,
     handler::ErasedHandler,
-    middleware::{ErasedMiddleware, MiddlewareFunction, compose, erase_middleware},
+    middleware::{ErasedMiddleware, erase_middleware},
     openapi::{openapi_method_name, openapi_operation},
-    types::{BoxBody, OnErrorHandler, OnRequest, OnRequestHandler, OnResponseHandler, Payload},
+    router::WorkerRouter,
+    types::{
+        AppDataFactory, BoxBody, OnErrorHandler, OnRequest, OnRequestHandler, OnResponseHandler,
+        Payload, SharedAppData,
+    },
 };
-
-// -------------------- Route errors --------------------
-
-/// Errors that can occur while registering routes.
-#[derive(Debug, thiserror::Error)]
-pub enum RouteError {
-    /// An endpoint was registered without specifying any HTTP methods.
-    #[error("route has no HTTP methods: {0}")]
-    NoMethods(String),
-
-    /// A route already has a handler registered for the given method.
-    #[error("duplicate registration for method {method} and path {path}")]
-    DuplicateMethod {
-        /// The path of the duplicate method
-        path: String,
-        /// The method of the duplicate method
-        method: Method,
-    },
-
-    /// An endpoint contains the same HTTP method more than once.
-    #[error("duplicate method {method} in endpoint for path {path}")]
-    DuplicateMethodInEndpoint {
-        /// The path of the endpoint.
-        path: String,
-        /// The duplicated HTTP method.
-        method: Method,
-    },
-
-    /// The route pattern could not be registered with the underlying router.
-    #[error("route registration failed: {0}")]
-    Matchit(#[from] matchit::InsertError),
-}
 
 // -------------------- Registered routes --------------------
 
@@ -54,9 +26,27 @@ pub enum RouteError {
 /// Each HTTP method registered for an endpoint receives its own
 /// `RegisteredRoute`, containing a clone of the endpoint's handler and
 /// middleware chain.
-struct RegisteredRoute {
+pub(crate) struct RegisteredRoute {
+    /// The handler invoked when this route is matched.
     handler: Box<dyn ErasedHandler>,
+
+    /// Middleware applied around this route's handler.
     middlewares: Vec<Box<dyn ErasedMiddleware>>,
+}
+
+impl Clone for RegisteredRoute {
+    /// Clones the handler and middleware so the route can be copied when
+    /// the shared route table is modified through copy-on-write.
+    fn clone(&self) -> Self {
+        Self {
+            handler: self.handler.clone_box(),
+            middlewares: self
+                .middlewares
+                .iter()
+                .map(|middleware| middleware.clone_box())
+                .collect(),
+        }
+    }
 }
 
 impl RegisteredRoute {
@@ -65,7 +55,7 @@ impl RegisteredRoute {
     /// The returned values can be moved into a request's execution pipeline
     /// without borrowing the route table. Middleware is cloned in registration
     /// order; composition determines the execution order.
-    fn clone_parts(&self) -> (Box<dyn ErasedHandler>, Vec<Box<dyn ErasedMiddleware>>) {
+    pub(crate) fn clone_parts(&self) -> (Box<dyn ErasedHandler>, Vec<Box<dyn ErasedMiddleware>>) {
         (
             self.handler.clone_box(),
             self.middlewares
@@ -78,8 +68,14 @@ impl RegisteredRoute {
 
 // -------------------- Router --------------------
 
-/// Router middleware runs before route matching. Endpoint middleware
-/// runs after a route has been matched and before its handler.
+/// A cheaply cloneable handle to the router configuration.
+///
+/// The configuration is stored in an [`Arc`]. Cloning a `Router` only clones
+/// that `Arc`; builder methods use copy-on-write so changes to one clone do not
+/// affect other clones or workers that already share the previous configuration.
+///
+/// Router middleware runs before route matching. Endpoint middleware runs
+/// after a route has been matched and before its handler.
 ///
 /// Middleware at each level executes in registration order: the first
 /// registered middleware runs first. Responses travel back through
@@ -110,19 +106,69 @@ impl RegisteredRoute {
 ///     )
 ///     .unwrap();
 /// ```
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Router {
-    routes: Arc<PathRouter<HashMap<Method, RegisteredRoute>>>,
+    /// Shared router configuration. Mutating builder methods obtain
+    /// copy-on-write access through `Arc::make_mut`.
+    inner: Arc<RouterInner>,
+}
 
-    openapi_operations: Vec<(String, Method, OpenApiMetadata)>,
+/// The complete configuration shared by router handles and worker routers.
+///
+/// This type is immutable once shared. Builder methods clone it when
+/// necessary and modify the resulting uniquely owned copy.
+#[derive(Default)]
+pub(crate) struct RouterInner {
+    /// Registered paths and their method-specific routes.
+    ///
+    /// The route table has its own `Arc` so workers can share it independently
+    /// of the lifetime of the router handle that created them.
+    pub(crate) routes: Arc<PathRouter<HashMap<Method, RegisteredRoute>>>,
 
-    pub(crate) extensions: Arc<Extensions>,
+    /// OpenAPI metadata recorded for successfully registered endpoints.
+    pub(crate) openapi_operations: Vec<(String, Method, OpenApiMetadata)>,
 
-    on_request: Option<OnRequestHandler>,
-    on_response: Option<OnResponseHandler>,
-    on_error: Option<OnErrorHandler>,
+    /// Application data shared across workers.
+    pub(crate) shared_app_data: Arc<SharedAppData>,
 
-    middlewares: Vec<Box<dyn ErasedMiddleware>>,
+    /// Factories used to populate each worker's local application data.
+    pub(crate) app_data_factories: Vec<AppDataFactory>,
+
+    /// Optional hook executed before route matching.
+    pub(crate) on_request: Option<OnRequestHandler>,
+
+    /// Optional hook executed after a successful handler response.
+    pub(crate) on_response: Option<OnResponseHandler>,
+
+    /// Optional handler for errors propagated by the request pipeline.
+    pub(crate) on_error: Option<OnErrorHandler>,
+
+    /// Middleware wrapping the complete request-dispatch pipeline.
+    pub(crate) middlewares: Vec<Box<dyn ErasedMiddleware>>,
+}
+
+impl Clone for RouterInner {
+    /// Clones the configuration while retaining shared ownership of the
+    /// route table and shared application data.
+    ///
+    /// Middleware is cloned through its type-erased clone implementation.
+    /// The route table itself is cloned later only if it is mutated.
+    fn clone(&self) -> Self {
+        Self {
+            routes: Arc::clone(&self.routes),
+            openapi_operations: self.openapi_operations.clone(),
+            shared_app_data: Arc::clone(&self.shared_app_data),
+            app_data_factories: self.app_data_factories.clone(),
+            on_request: self.on_request.clone(),
+            on_response: self.on_response.clone(),
+            on_error: self.on_error.clone(),
+            middlewares: self
+                .middlewares
+                .iter()
+                .map(|middleware| middleware.clone_box())
+                .collect(),
+        }
+    }
 }
 
 impl Router {
@@ -142,62 +188,64 @@ impl Router {
         Self::default()
     }
 
+    /// Creates a worker-local router instance.
+    ///
+    /// Each registered application-data factory is invoked once when this
+    /// method is called. The resulting values belong to the returned worker
+    /// and are shared by requests handled through that worker.
+    ///
+    /// Call this once during server-worker initialization, not once per request.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// use actix_web::{web, App, HttpServer};
+    /// use uniroute::{Endpoint, Method, Router};
+    ///
+    /// let router = Router::new()
+    ///     .app_data(String::from("shared"))
+    ///     .app_data_factory(|| std::cell::RefCell::new(0))
+    ///     .endpoint(
+    ///         Endpoint::path("/hello")
+    ///             .method(Method::GET)
+    ///             .handler(|| async { "Hello".to_string() })
+    ///     )?;
+    ///
+    /// HttpServer::new(move || {
+    ///     let worker_router = web::Data::new(router.worker());
+    ///
+    ///     App::new()
+    ///         .app_data(worker_router)
+    ///         .default_service(web::to(uniroute::adapters::actix::handler))
+    /// })
+    /// .bind(("127.0.0.1", 8080))?
+    /// .run()
+    /// .await
+    /// ```
+    pub fn worker(&self) -> WorkerRouter {
+        let mut app_data = Extensions::new();
+
+        for factory in &self.inner.app_data_factories {
+            factory(&mut app_data);
+        }
+
+        WorkerRouter {
+            inner: Arc::clone(&self.inner),
+            app_data: Rc::new(app_data),
+        }
+    }
+
     /// Processes an incoming request and returns its response, if handled.
     ///
-    //// Router middleware runs first, followed by the on-request hook.
-    /// The router then matches the request path and method, invokes endpoint
-    /// middleware and the corresponding handler, and finally runs the
-    /// on-response hook after a successful handler response.
-    ///
-    /// Returns:
-    ///
-    /// - `Ok(Some(response))` when request processing produces a response.
-    /// - `Ok(None)` is reserved for compatibility and is not currently returned
-    ///   by this implementation.
-    /// - `Err(error)` when request processing fails.
-    ///
-    /// When a path matches but the requested HTTP method is not registered,
-    /// a `405 Method Not Allowed` response is returned with an `Allow`
-    /// header containing the methods registered for that path.
-    ///
-    /// An on-request hook can also return a response directly, short-circuiting
-    /// route matching and handler execution.
+    /// This convenience method creates a temporary worker instance. For server
+    /// integrations, create a [`WorkerRouter`] once per worker using
+    /// [`Router::worker`] instead.
     pub async fn handle(
         &self,
         request: HttpRequest,
         payload: Payload,
     ) -> Result<Option<HttpResponse<BoxBody>>, UnirouteError> {
-        let routes = Arc::clone(&self.routes);
-        let on_request = self.on_request.clone();
-        let on_response = self.on_response.clone();
-
-        // The terminal continuation owns everything it needs. This allows
-        // middleware futures to own their Next values without borrowing
-        // the Router.
-        let terminal: MiddlewareFunction = Box::new(move |request, payload| {
-            Box::pin(dispatch(routes, on_request, on_response, request, payload))
-        });
-
-        let middlewares = self
-            .middlewares
-            .iter()
-            .map(|middleware| middleware.clone_box())
-            .collect();
-
-        let next = compose(middlewares, terminal);
-
-        let error_request = request.clone();
-
-        match next(request, payload).await {
-            Ok(response) => Ok(Some(response)),
-            Err(error) => match &self.on_error {
-                Some(handler) => {
-                    let response = handler(error, error_request).await;
-                    Ok(Some(response))
-                }
-                None => Err(error),
-            },
-        }
+        self.worker().handle(request, payload).await
     }
 
     // ----- Middleware
@@ -238,7 +286,10 @@ impl Router {
         F: Fn(HttpRequest, Payload, Next) -> Fut + Clone + Send + Sync + 'static,
         Fut: Future<Output = Result<HttpResponse, UnirouteError>> + 'static,
     {
-        self.middlewares.push(erase_middleware(handler));
+        Arc::make_mut(&mut self.inner)
+            .middlewares
+            .push(erase_middleware(handler));
+
         self
     }
 
@@ -273,7 +324,7 @@ impl Router {
         F: Fn(HttpRequest, Payload) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<OnRequest, UnirouteError>> + 'static,
     {
-        self.on_request = Some(Arc::new(move |request, payload| {
+        Arc::make_mut(&mut self.inner).on_request = Some(Arc::new(move |request, payload| {
             Box::pin(handler(request, payload))
         }));
 
@@ -308,7 +359,7 @@ impl Router {
         F: Fn(HttpResponse<BoxBody>, HttpRequest) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<HttpResponse<BoxBody>, UnirouteError>> + 'static,
     {
-        self.on_response = Some(Arc::new(move |response, request| {
+        Arc::make_mut(&mut self.inner).on_response = Some(Arc::new(move |response, request| {
             Box::pin(handler(response, request))
         }));
 
@@ -362,7 +413,7 @@ impl Router {
         F: Fn(UnirouteError, HttpRequest) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = HttpResponse<BoxBody>> + 'static,
     {
-        self.on_error = Some(Arc::new(move |error, request| {
+        Arc::make_mut(&mut self.inner).on_error = Some(Arc::new(move |error, request| {
             Box::pin(handler(error, request))
         }));
 
@@ -402,7 +453,7 @@ impl Router {
     /// Registers multiple endpoints with the router.
     ///
     /// Each endpoint is registered using the same rules as
-    /// [`endpoint`](Self::endpoint). If any registration fails, the method
+    /// [`Router::endpoint`]. If any registration fails, the method
     /// returns the corresponding [`RouteError`].
     ///
     /// # Example
@@ -420,7 +471,7 @@ impl Router {
     /// ];
     ///
     /// let router = Router::new()
-    ///     .extend_endpoints(endpoints)
+    ///     .endpoints(endpoints)
     ///     .unwrap();
     /// ```
     pub fn endpoints(mut self, endpoints: Vec<Endpoint>) -> Result<Self, RouteError> {
@@ -438,7 +489,7 @@ impl Router {
     /// different methods on the same path to be registered independently.
     ///
     /// Endpoint middleware is stored in registration order and is composed
-    /// during request dispatch. The last registered middleware executes first.
+    /// during request dispatch. The first registered middleware executes first.
     ///
     /// OpenAPI metadata is recorded separately for each successfully registered
     /// path and method.
@@ -448,10 +499,19 @@ impl Router {
     /// path router rejects the route pattern.
     ///
     /// An endpoint without a handler is not registered.
-    ///
-    /// This method is internal; public registration is performed through
-    /// [`endpoint`](Self::endpoint) and [`extend_endpoints`](Self::extend_endpoints).
     fn register_endpoint(&mut self, endpoint: Endpoint) -> Result<(), RouteError> {
+        Self::register_endpoint_inner(Arc::make_mut(&mut self.inner), endpoint)
+    }
+
+    /// Registers an endpoint directly into a uniquely owned router configuration.
+    ///
+    /// The caller obtains the mutable configuration through `Arc::make_mut`,
+    /// which ensures that other router clones and existing workers retain
+    /// their previous configuration.
+    fn register_endpoint_inner(
+        inner: &mut RouterInner,
+        endpoint: Endpoint,
+    ) -> Result<(), RouteError> {
         let path = endpoint.path;
         let methods = endpoint.options.methods;
         let open_api = endpoint.open_api;
@@ -477,9 +537,9 @@ impl Router {
             return Ok(());
         };
 
-        // The route table is uniquely owned while routes are registered.
-        let routes = Arc::get_mut(&mut self.routes)
-            .expect("cannot register routes after sharing the router");
+        // Obtain unique mutable access to the route table. If it is shared
+        // with another router configuration or worker, Arc::make_mut clones it.
+        let routes = Arc::make_mut(&mut inner.routes);
 
         // Check for duplicate methods before mutating the route table.
         if let Ok(matched) = routes.at(&path) {
@@ -527,10 +587,11 @@ impl Router {
             routes.insert(path.clone(), route_methods)?;
         }
 
-        // Record OpenAPI metadata only after successful registration.
+        // Record OpenAPI metadata only after successful route registration.
         if let Some(metadata) = open_api {
             for method in methods {
-                self.openapi_operations
+                inner
+                    .openapi_operations
                     .push((path.clone(), method, metadata.clone()));
             }
         }
@@ -583,7 +644,7 @@ impl Router {
     ) -> Result<OpenApi, serde_json::Error> {
         let mut paths = Map::<String, Value>::new();
 
-        for (path, method, metadata) in &self.openapi_operations {
+        for (path, method, metadata) in &self.inner.openapi_operations {
             let Some(method_name) = openapi_method_name(method) else {
                 continue;
             };
@@ -604,22 +665,17 @@ impl Router {
         Ok(OpenApi::new(Info::new(title.into(), version.into()), paths))
     }
 
-    // ----- Application Data
+    // ----- Application data
 
-    /// Registers application data shared across requests.
+    /// Registers application data shared across all workers.
     ///
-    /// The value is stored behind an `Arc` and can later be retrieved
-    /// through [`HttpRequest::app_data`] or [`get_app_data`](Self::get_app_data).
+    /// The value is stored behind an `Arc`. Each worker receives a clone of
+    /// that `Arc`, so all workers access the same underlying value.
     ///
-    /// Application data must be `Send + Sync + 'static`.
-    ///
-    /// This method must be called before the router's application data
-    /// is shared through an `Arc`. It will panic if the internal `Arc`
-    /// has multiple strong references and therefore cannot be mutated
-    /// exclusively.
+    /// The value must implement `Send + Sync + 'static`.
     ///
     /// Registering another value of the same type replaces the previously
-    /// stored value.
+    /// registered value.
     ///
     /// # Example
     ///
@@ -630,139 +686,61 @@ impl Router {
     ///     .app_data(String::from("shared application state"));
     /// ```
     pub fn app_data<T: Send + Sync + 'static>(mut self, data: T) -> Self {
-        Arc::get_mut(&mut self.extensions)
-            .expect("cannot modify app data after sharing the router")
-            .insert(Arc::new(data));
+        let data = Arc::new(data);
+        let inner = Arc::make_mut(&mut self.inner);
+
+        Arc::make_mut(&mut inner.shared_app_data).insert_arc(Arc::clone(&data));
+
+        inner.app_data_factories.push(Arc::new(move |extensions| {
+            extensions.insert(Arc::clone(&data));
+        }));
 
         self
     }
 
-    /// Returns a reference to registered application data of type `T`.
+    /// Registers a factory that creates application data separately for each
+    /// worker.
     ///
-    /// The returned reference points to the value stored inside its `Arc`.
-    /// Unlike [`HttpRequest::app_data`], this method does not clone the `Arc`.
+    /// The factory must implement `Send + Sync` because it is stored in the
+    /// shared router configuration. The value it produces only needs to
+    /// implement `'static`; it may be `!Send` and `!Sync`.
     ///
-    /// Returns `None` if no value of type `T` has been registered.
+    /// The factory is invoked once for each [`Router::worker`] call.
+    ///
+    /// Registering another factory that produces the same type replaces the
+    /// previously registered value within each worker.
     ///
     /// # Example
     ///
     /// ```
+    /// use std::cell::RefCell;
     /// use uniroute::Router;
     ///
     /// let router = Router::new()
-    ///     .app_data(String::from("shared state"));
-    ///
-    /// assert_eq!(
-    ///     router.get_app_data::<String>().map(String::as_str),
-    ///     Some("shared state")
-    /// );
+    ///     .app_data_factory(|| RefCell::new(0_usize));
     /// ```
+    pub fn app_data_factory<T, F>(mut self, factory: F) -> Self
+    where
+        T: 'static,
+        F: Fn() -> T + Send + Sync + 'static,
+    {
+        Arc::make_mut(&mut self.inner)
+            .app_data_factories
+            .push(Arc::new(move |extensions| {
+                extensions.insert(Rc::new(factory()));
+            }));
+
+        self
+    }
+
+    /// Returns a reference to shared application data of type `T`.
+    ///
+    /// This method only accesses values registered through [`Router::app_data`].
+    /// Worker-local values registered through [`Router::app_data_factory`]
+    /// are created when a worker is initialized and are not available here.
+    ///
+    /// Returns `None` if no shared value of type `T` has been registered.
     pub fn get_app_data<T: Send + Sync + 'static>(&self) -> Option<&T> {
-        self.extensions.get::<Arc<T>>().map(Arc::as_ref)
+        self.inner.shared_app_data.get::<T>()
     }
-}
-
-/// Dispatches a request after router-level middleware has completed.
-///
-/// This function owns the route table and hooks required to process the
-/// request, allowing it to be used as the terminal continuation of the
-/// router middleware pipeline.
-///
-/// Request processing follows these steps:
-///
-/// 1. Runs the optional on-request hook.
-/// 2. Returns immediately if the hook produces a response.
-/// 3. Matches the request path against the registered routes.
-/// 4. Returns a `404 Not Found` response if no path matches.
-/// 5. Returns a `405 Method Not Allowed` response, including the `Allow`
-///    header, if the path matches but the HTTP method is not registered.
-/// 6. Populates the request's route parameters.
-/// 7. Composes and executes the endpoint middleware chain.
-/// 8. Invokes the route handler and, after a successful handler response,
-///    runs the optional on-response hook.
-///
-/// Endpoint middleware executes in registration order. The on-response
-/// hook runs before endpoint middleware processes the response on its way
-/// back through the chain.
-///
-/// The returned response is subsequently passed back through router-level
-/// middleware.
-async fn dispatch(
-    routes: Arc<PathRouter<HashMap<Method, RegisteredRoute>>>,
-    on_request: Option<OnRequestHandler>,
-    on_response: Option<OnResponseHandler>,
-    mut request: HttpRequest,
-    mut payload: Payload,
-) -> Result<HttpResponse<BoxBody>, UnirouteError> {
-    // ----- On Request
-    if let Some(on_request) = on_request {
-        match on_request(request, payload).await? {
-            OnRequest::Request {
-                request: new_request,
-                payload: new_payload,
-            } => {
-                request = new_request;
-                payload = new_payload;
-            }
-
-            OnRequest::Response(response) => {
-                return Ok(response);
-            }
-        }
-    }
-
-    // ----- Route Matching
-    let matched = match routes.at(&*request.path()) {
-        Ok(matched) => matched,
-        Err(_) => {
-            return Ok(HttpResponse::NotFound().finish());
-        }
-    };
-
-    let Some(route) = matched.value.get(&*request.method()) else {
-        let mut methods: Vec<_> = matched.value.keys().cloned().collect();
-        methods.sort_unstable();
-
-        let allow = methods
-            .iter()
-            .map(Method::as_str)
-            .collect::<Vec<_>>()
-            .join(", ");
-
-        let value =
-            HeaderValue::from_str(&allow).map_err(|err| UnirouteError::Internal(Box::new(err)))?;
-
-        return Ok(HttpResponse::MethodNotAllowed()
-            .insert_header(ALLOW, value)
-            .finish());
-    };
-
-    // Populate route parameters before endpoint middleware executes.
-    *request.match_info_mut() = matched
-        .params
-        .iter()
-        .map(|(key, value)| (key.to_string(), value.to_string()))
-        .collect();
-
-    // Clone the route components so the endpoint pipeline owns them.
-    let (handler, middlewares) = route.clone_parts();
-
-    // ----- Handler
-    let terminal: MiddlewareFunction = Box::new(move |request, mut payload| {
-        Box::pin(async move {
-            let response = handler.call(&request, &mut payload).await?;
-
-            // Preserve the existing on-response hook behavior:
-            // it runs only after a successful handler response.
-            match on_response {
-                Some(on_response) => on_response(response, request).await,
-                None => Ok(response),
-            }
-        })
-    });
-
-    // The first registered endpoint middleware executes first.
-    let next = compose(middlewares, terminal);
-
-    next(request, payload).await
 }

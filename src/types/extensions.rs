@@ -14,7 +14,7 @@ use std::{
 /// This implementation is based on research from the
 /// [`anymap`](https://github.com/chris-morgan/anymap) crate.
 #[derive(Debug, Default)]
-struct NoOpHasher(u64);
+pub(crate) struct NoOpHasher(u64);
 
 impl Hasher for NoOpHasher {
     fn write(&mut self, _bytes: &[u8]) {
@@ -33,7 +33,7 @@ impl Hasher for NoOpHasher {
 /// A type map for storing request extensions.
 ///
 /// Each value is stored under its [`TypeId`], so only one value of each
-/// concrete type can be present at a time. Values must be `Send + Sync + 'static`.
+/// concrete type can be present at a time. Values must be ` 'static`.
 ///
 /// Extensions are commonly used to attach request-specific data that can
 /// later be retrieved by extractors or request handlers.
@@ -57,7 +57,7 @@ impl Hasher for NoOpHasher {
 #[derive(Default)]
 pub struct Extensions {
     // Use a no-op hasher with a standard HashMap for faster lookups on the small TypeId keys.
-    map: HashMap<TypeId, Box<dyn Any + Send + Sync>, BuildHasherDefault<NoOpHasher>>,
+    map: HashMap<TypeId, Box<dyn Any>, BuildHasherDefault<NoOpHasher>>,
 }
 
 impl Extensions {
@@ -85,7 +85,7 @@ impl Extensions {
     /// assert_eq!(extensions.insert(2_u32), Some(1_u32));
     /// assert_eq!(extensions.get::<u32>(), Some(&2_u32));
     /// ```
-    pub fn insert<T: Send + Sync + 'static>(&mut self, val: T) -> Option<T> {
+    pub fn insert<T: 'static>(&mut self, val: T) -> Option<T> {
         self.map
             .insert(TypeId::of::<T>(), Box::new(val))
             .and_then(downcast_owned)
@@ -105,7 +105,7 @@ impl Extensions {
     /// extensions.insert(1_u32);
     /// assert!(extensions.contains::<u32>());
     /// ```
-    pub fn contains<T: Send + Sync + 'static>(&self) -> bool {
+    pub fn contains<T: 'static>(&self) -> bool {
         self.map.contains_key(&TypeId::of::<T>())
     }
 
@@ -121,7 +121,7 @@ impl Extensions {
     ///
     /// assert_eq!(extensions.get::<u32>(), Some(&1_u32));
     /// ```
-    pub fn get<T: Send + Sync + 'static>(&self) -> Option<&T> {
+    pub fn get<T: 'static>(&self) -> Option<&T> {
         self.map
             .get(&TypeId::of::<T>())
             .and_then(|boxed| boxed.downcast_ref())
@@ -143,7 +143,7 @@ impl Extensions {
     ///
     /// assert_eq!(extensions.get::<u32>(), Some(&2_u32));
     /// ```
-    pub fn get_mut<T: Send + Sync + 'static>(&mut self) -> Option<&mut T> {
+    pub fn get_mut<T: 'static>(&mut self) -> Option<&mut T> {
         self.map
             .get_mut(&TypeId::of::<T>())
             .and_then(|boxed| boxed.downcast_mut())
@@ -166,7 +166,7 @@ impl Extensions {
     ///
     /// assert_eq!(extensions.get::<Vec<u32>>(), Some(&vec![1, 2]));
     /// ```
-    pub fn get_or_insert<T: Send + Sync + 'static>(&mut self, value: T) -> &mut T {
+    pub fn get_or_insert<T: 'static>(&mut self, value: T) -> &mut T {
         self.get_or_insert_with(|| value)
     }
 
@@ -188,10 +188,7 @@ impl Extensions {
     ///
     /// assert_eq!(extensions.get::<Vec<u32>>(), Some(&vec![1, 2]));
     /// ```
-    pub fn get_or_insert_with<T: Send + Sync + 'static, F: FnOnce() -> T>(
-        &mut self,
-        default: F,
-    ) -> &mut T {
+    pub fn get_or_insert_with<T: 'static, F: FnOnce() -> T>(&mut self, default: F) -> &mut T {
         self.map
             .entry(TypeId::of::<T>())
             .or_insert_with(|| Box::new(default()))
@@ -214,7 +211,7 @@ impl Extensions {
     /// assert_eq!(extensions.remove::<u32>(), Some(1_u32));
     /// assert!(!extensions.contains::<u32>());
     /// ```
-    pub fn remove<T: Send + Sync + 'static>(&mut self) -> Option<T> {
+    pub fn remove<T: 'static>(&mut self) -> Option<T> {
         self.map.remove(&TypeId::of::<T>()).and_then(downcast_owned)
     }
 
@@ -252,7 +249,7 @@ impl fmt::Debug for Extensions {
     }
 }
 
-fn downcast_owned<T: Send + Sync + 'static>(boxed: Box<dyn Any + Send + Sync>) -> Option<T> {
+fn downcast_owned<T: 'static>(boxed: Box<dyn Any>) -> Option<T> {
     boxed.downcast().ok().map(|boxed| *boxed)
 }
 

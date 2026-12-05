@@ -2,7 +2,6 @@ use std::{
     cell::{Ref, RefCell, RefMut},
     collections::HashMap,
     rc::Rc,
-    sync::Arc,
 };
 
 use http::{
@@ -11,7 +10,7 @@ use http::{
     request::Parts,
 };
 
-use crate::Extensions;
+use crate::{AppData, Extensions};
 
 /// Represents an incoming HTTP request.
 ///
@@ -52,7 +51,7 @@ pub struct HttpRequest {
 struct HttpRequestInner {
     parts: Parts,
     extensions: RefCell<Extensions>,
-    app_data: Arc<Extensions>,
+    app_data: Rc<Extensions>,
     match_info: RefCell<HashMap<String, String>>,
 }
 
@@ -64,7 +63,7 @@ impl HttpRequest {
     /// Uniroute's request-processing pipeline.
     pub(crate) fn new(
         parts: Parts,
-        app_data: Arc<Extensions>,
+        app_data: Rc<Extensions>,
         match_info: HashMap<String, String>,
     ) -> Self {
         Self {
@@ -224,38 +223,35 @@ impl HttpRequest {
     /// Unlike [`extensions`](Self::extensions), this method does not expose
     /// a borrow of the extension storage. The stored value must implement
     /// `Clone`.
-    pub fn extension<T: Clone + Send + Sync + 'static>(&self) -> Option<T> {
+    pub fn extension<T: Clone + 'static>(&self) -> Option<T> {
         self.inner.extensions.borrow().get::<T>().cloned()
     }
 
     // ----- Application data
 
-    /// Returns a shared application-data value of type `T`, if registered.
+    /// Returns application data of type `T`, if registered.
     ///
-    /// Application data is shared across requests and stored behind an
-    /// [`Arc`]. This method clones the `Arc`, allowing the caller to retain
-    /// shared ownership of the value without cloning `T` itself.
+    /// Shared application data is returned with `Arc` ownership. Worker-local
+    /// application data is returned with `Rc` ownership.
     ///
-    /// Returns `None` when no application data of type `T` is registered.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use std::sync::Arc;
-    /// use uniroute::{Extensions, HttpRequest};
-    ///
-    /// // Application data is normally configured through the router.
-    /// // This illustrates the type returned by app_data().
-    /// let shared_value: Arc<String> = Arc::new("shared state".into());
-    /// ```
-    pub fn app_data<T: Send + Sync + 'static>(&self) -> Option<Arc<T>> {
-        self.inner.app_data.get::<Arc<T>>().cloned()
+    /// The returned [`AppData`](crate::AppData) provides access to the
+    /// underlying value through dereferencing.
+    pub fn app_data<T: 'static>(&self) -> Option<AppData<T>> {
+        if let Some(data) = self.inner.app_data.get::<std::sync::Arc<T>>() {
+            return Some(AppData::Shared(data.clone()));
+        }
+
+        self.inner
+            .app_data
+            .get::<Rc<T>>()
+            .cloned()
+            .map(AppData::Local)
     }
 
-    /// Returns a shared application-data value of type `T`.
+    /// Returns application data of type `T`.
     ///
     /// Panics when no application data of type `T` is registered.
-    pub fn expect_app_data<T: Send + Sync + 'static>(&self) -> Arc<T> {
+    pub fn expect_app_data<T: 'static>(&self) -> AppData<T> {
         self.app_data::<T>()
             .expect("application data was not registered")
     }
