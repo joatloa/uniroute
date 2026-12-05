@@ -9,7 +9,7 @@ use crate::{
     middleware::{MiddlewareFunction, compose},
     openapi::OpenApiConfig,
     router::{RegisteredRoute, RouterInner, generate_openapi},
-    types::{BoxBody, OnRequest, OnRequestHandler, OnResponseHandler, Payload},
+    types::{BoxBody, OnRequest, OnRequestHandler, OnResponseHandler, Payload, SharedAppData},
 };
 
 /// A router instance initialized for a single server worker.
@@ -34,6 +34,11 @@ impl WorkerRouter {
     /// requests handled through this worker.
     pub(crate) fn app_data(&self) -> Rc<Extensions> {
         Rc::clone(&self.app_data)
+    }
+
+    /// Returns the shared application data across workers.
+    pub(crate) fn shared_app_data(&self) -> Arc<SharedAppData> {
+        Arc::clone(&self.inner.shared_app_data)
     }
 
     /// Processes an incoming request using this worker's router configuration.

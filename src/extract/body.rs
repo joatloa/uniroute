@@ -14,14 +14,14 @@ use crate::{error::UnirouteError, request::HttpRequest, types::Payload};
 /// [`serde_json`]. The target type must implement
 /// [`serde::de::DeserializeOwned`].
 ///
-/// `JsonBody<T>` implements [`Deref`] and [`DerefMut`], allowing direct access
+/// `Json<T>` implements [`Deref`] and [`DerefMut`], allowing direct access
 /// to the deserialized value.
 ///
 /// # Example
 ///
 /// ```
 /// use serde::Deserialize;
-/// use uniroute::{Endpoint, JsonBody};
+/// use uniroute::{Endpoint, extract::Json};
 ///
 /// #[derive(Deserialize)]
 /// struct CreateUser {
@@ -29,7 +29,7 @@ use crate::{error::UnirouteError, request::HttpRequest, types::Payload};
 /// }
 ///
 /// let endpoint = Endpoint::path("/users")
-///     .handler(|body: JsonBody<CreateUser>| async move {
+///     .handler(|body: Json<CreateUser>| async move {
 ///         format!("Creating user: {}", body.username)
 ///     });
 /// ```
@@ -39,9 +39,9 @@ use crate::{error::UnirouteError, request::HttpRequest, types::Payload};
 /// Extraction fails if the request body cannot be read or contains invalid
 /// JSON. These errors are returned as [`UnirouteError::Extractor`] or the
 /// corresponding body error.
-pub struct JsonBody<T>(pub T);
+pub struct Json<T>(pub T);
 
-impl<T> Deref for JsonBody<T> {
+impl<T> Deref for Json<T> {
     type Target = T;
 
     fn deref(&self) -> &Self::Target {
@@ -49,7 +49,7 @@ impl<T> Deref for JsonBody<T> {
     }
 }
 
-impl<T> DerefMut for JsonBody<T> {
+impl<T> DerefMut for Json<T> {
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut self.0
     }
@@ -57,7 +57,7 @@ impl<T> DerefMut for JsonBody<T> {
 
 // ----- Extract
 
-impl<T> Extract for JsonBody<T>
+impl<T> Extract for Json<T>
 where
     T: serde::de::DeserializeOwned + 'static,
 {
@@ -77,7 +77,7 @@ where
             let value = serde_json::from_slice(&body)
                 .map_err(|err| UnirouteError::Extractor(Box::new(err)))?;
 
-            Ok(JsonBody(value))
+            Ok(Json(value))
         })
     }
 }

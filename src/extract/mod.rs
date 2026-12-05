@@ -1,16 +1,16 @@
-mod app_data;
+mod body;
+mod data;
 mod extension;
 mod headers;
-mod json_body;
-mod path_params;
-mod query_params;
+mod path;
+mod query;
 
-pub use app_data::AppData;
+pub use body::Json;
+pub use data::{SharedData, WorkerData};
 pub use extension::Extension;
 pub use headers::Headers;
-pub use json_body::JsonBody;
-pub use path_params::PathParams;
-pub use query_params::QueryParams;
+pub use path::Path;
+pub use query::Query;
 
 use std::{
     convert::Infallible,
@@ -42,7 +42,7 @@ use crate::{UnirouteError, request::HttpRequest, types::Payload};
 /// A handler can use multiple extractors by declaring them as a tuple:
 ///
 /// ```
-/// use uniroute::{Endpoint, JsonBody, PathParams, QueryParams};
+/// use uniroute::{Endpoint, extract::{Json, Path, Query}};
 /// use serde::Deserialize;
 ///
 /// #[derive(Deserialize)]
@@ -63,9 +63,9 @@ use crate::{UnirouteError, request::HttpRequest, types::Payload};
 /// let endpoint = Endpoint::path("/users/{id}")
 ///     .handler(
 ///         |(path, query, body): (
-///             PathParams<UserPath>,
-///             QueryParams<Pagination>,
-///             JsonBody<UpdateUser>,
+///             Path<UserPath>,
+///             Query<Pagination>,
+///             Json<UpdateUser>,
 ///         )| async move {
 ///             format!(
 ///                 "Updating user {} on page {}: {}",
@@ -81,12 +81,13 @@ use crate::{UnirouteError, request::HttpRequest, types::Payload};
 ///
 /// Uniroute provides extractors for:
 ///
-/// - [`AppData`] - application-wide shared data.
+/// - [`SharedData`] - application data shared across workers.
+/// - [`WorkerData`] - application data owned by a single worker.
 /// - [`Extension`] - request-specific extension data.
 /// - [`Headers`] - HTTP request headers.
-/// - [`JsonBody`] - JSON request bodies.
-/// - [`PathParams`] - route path parameters.
-/// - [`QueryParams`] - URL query parameters.
+/// - [`Json`] - JSON request bodies.
+/// - [`Path`] - route path parameters.
+/// - [`Query`] - URL query parameters.
 /// - [`Method`] - HTTP request method.
 /// - [`http::Uri`] - request URI.
 /// - [`HttpRequest`] - the incoming HTTP request.

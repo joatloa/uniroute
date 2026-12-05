@@ -1,14 +1,14 @@
 use serde::Deserialize;
 
 use uniroute::{
-    extract::{AppData, PathParams, QueryParams},
+    extract::{Path, Query, WorkerData},
     HttpResponse,
 };
 
 use crate::router::{AppConfig, TodoStore};
 
 // -------- Health
-pub async fn health(config: AppData<AppConfig>) -> HttpResponse {
+pub async fn health(config: WorkerData<AppConfig>) -> HttpResponse {
     HttpResponse::Ok()
         .json(&serde_json::json!({
             "status": "ok",
@@ -23,10 +23,7 @@ pub async fn health(config: AppData<AppConfig>) -> HttpResponse {
 pub struct TodoPath {
     pub id: u32,
 }
-pub async fn get_todo(
-    PathParams(path): PathParams<TodoPath>,
-    store: AppData<TodoStore>,
-) -> HttpResponse {
+pub async fn get_todo(Path(path): Path<TodoPath>, store: WorkerData<TodoStore>) -> HttpResponse {
     match store.todos.iter().find(|todo| todo.id == path.id) {
         Some(todo) => HttpResponse::Ok()
             .json(&serde_json::json!({
@@ -50,8 +47,8 @@ pub struct TodoQuery {
     pub completed: Option<bool>,
 }
 pub async fn list_todos(
-    QueryParams(query): QueryParams<TodoQuery>,
-    store: AppData<TodoStore>,
+    Query(query): Query<TodoQuery>,
+    store: WorkerData<TodoStore>,
 ) -> HttpResponse {
     let todos: Vec<_> = store
         .todos

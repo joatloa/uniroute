@@ -18,7 +18,7 @@ use crate::{HttpRequest, error::UnirouteError, extract::Extract, types::Payload}
 ///
 /// ```
 /// use http::header::USER_AGENT;
-/// use uniroute::{Endpoint, Headers};
+/// use uniroute::{Endpoint, extract::Headers};
 ///
 /// let endpoint = Endpoint::path("/agent")
 ///     .handler(|headers: Headers| async move {

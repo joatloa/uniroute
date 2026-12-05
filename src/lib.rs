@@ -79,9 +79,6 @@ pub mod adapters;
 /// Types that extract typed values from incoming requests.
 pub mod extract;
 
-/// Commonly used request extractors.
-pub use extract::{AppData, Extension, Headers, JsonBody, PathParams, QueryParams};
-
 // ---------- Handlers
 
 /// Handler traits and the machinery used to invoke asynchronous handlers.

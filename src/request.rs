@@ -2,6 +2,7 @@ use std::{
     cell::{Ref, RefCell, RefMut},
     collections::HashMap,
     rc::Rc,
+    sync::Arc,
 };
 
 use http::{
@@ -10,7 +11,7 @@ use http::{
     request::Parts,
 };
 
-use crate::{AppData, Extensions};
+use crate::{Extensions, types::SharedAppData};
 
 /// Represents an incoming HTTP request.
 ///
@@ -51,6 +52,7 @@ pub struct HttpRequest {
 struct HttpRequestInner {
     parts: Parts,
     extensions: RefCell<Extensions>,
+    shared_app_data: Arc<SharedAppData>,
     app_data: Rc<Extensions>,
     match_info: RefCell<HashMap<String, String>>,
 }
@@ -63,6 +65,7 @@ impl HttpRequest {
     /// Uniroute's request-processing pipeline.
     pub(crate) fn new(
         parts: Parts,
+        shared_app_data: Arc<SharedAppData>,
         app_data: Rc<Extensions>,
         match_info: HashMap<String, String>,
     ) -> Self {
@@ -70,6 +73,7 @@ impl HttpRequest {
             inner: Rc::new(HttpRequestInner {
                 parts,
                 extensions: RefCell::new(Extensions::default()),
+                shared_app_data,
                 app_data,
                 match_info: RefCell::new(match_info),
             }),
@@ -227,32 +231,35 @@ impl HttpRequest {
         self.inner.extensions.borrow().get::<T>().cloned()
     }
 
-    // ----- Application data
+    // ----- Application Data
 
-    /// Returns application data of type `T`, if registered.
+    /// Returns shared application data of type `T`, if registered.
     ///
-    /// Shared application data is returned with `Arc` ownership. Worker-local
-    /// application data is returned with `Rc` ownership.
-    ///
-    /// The returned [`AppData`] provides access to the
-    /// underlying value through dereferencing.
-    pub fn app_data<T: 'static>(&self) -> Option<AppData<T>> {
-        if let Some(data) = self.inner.app_data.get::<std::sync::Arc<T>>() {
-            return Some(AppData::Shared(data.clone()));
-        }
-
-        self.inner
-            .app_data
-            .get::<Rc<T>>()
-            .cloned()
-            .map(AppData::Local)
+    /// Shared application data is reference-counted using `Arc`.
+    pub fn shared_data<T: Send + Sync + 'static>(&self) -> Option<Arc<T>> {
+        self.inner.shared_app_data.get_cloned::<T>()
     }
 
-    /// Returns application data of type `T`.
+    /// Returns worker-local application data of type `T`, if registered.
     ///
-    /// Panics when no application data of type `T` is registered.
-    pub fn expect_app_data<T: 'static>(&self) -> AppData<T> {
-        self.app_data::<T>()
-            .expect("application data was not registered")
+    /// Worker-local application data is reference-counted using `Rc`.
+    pub fn local_data<T: 'static>(&self) -> Option<Rc<T>> {
+        self.inner.app_data.get::<Rc<T>>().cloned()
+    }
+
+    /// Returns shared application data of type `T`.
+    ///
+    /// Panics when no shared application data of type `T` is registered.
+    pub fn expect_shared_data<T: Send + Sync + 'static>(&self) -> Arc<T> {
+        self.shared_data::<T>()
+            .expect("Shared application data was not registered")
+    }
+
+    /// Returns worker-local application data of type `T`.
+    ///
+    /// Panics when no worker-local application data of type `T` is registered.
+    pub fn expect_local_data<T: 'static>(&self) -> Rc<T> {
+        self.local_data::<T>()
+            .expect("Local application data was not registered")
     }
 }

@@ -162,7 +162,12 @@ pub async fn handler(
 ) -> actix_web::Result<ActixHttpResponse> {
     let (parts, payload) = into_request(request, payload).map_err(ErrorInternalServerError)?;
 
-    let request = HttpRequest::new(parts, router.app_data(), std::collections::HashMap::new());
+    let request = HttpRequest::new(
+        parts,
+        router.shared_app_data(),
+        router.app_data(),
+        std::collections::HashMap::new(),
+    );
 
     match router
         .handle(request, payload)

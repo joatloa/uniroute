@@ -3,7 +3,10 @@ mod common;
 use actix_web::test;
 use http::Method;
 use std::{cell::RefCell, sync::Arc};
-use uniroute::{AppData, Endpoint, Router};
+use uniroute::{
+    Endpoint, Router,
+    extract::{SharedData, WorkerData},
+};
 
 // -------------------- Application Data --------------------
 
@@ -15,7 +18,7 @@ async fn shared_app_data_is_extracted() {
         .endpoint(
             Endpoint::path("/")
                 .method(Method::GET)
-                .handler(|data: AppData<String>| async move { data.to_string() }),
+                .handler(|data: SharedData<String>| async move { data.to_string() }),
         )
         .unwrap();
 
@@ -31,14 +34,13 @@ async fn shared_app_data_is_extracted() {
 #[actix_web::test]
 async fn worker_local_non_send_data_is_extracted() {
     // ----- Setup
-    let router = Router::new()
-        .app_data_factory(|| RefCell::new(17usize))
-        .endpoint(
-            Endpoint::path("/")
-                .method(Method::GET)
-                .handler(|data: AppData<RefCell<usize>>| async move { data.borrow().to_string() }),
-        )
-        .unwrap();
+    let router =
+        Router::new()
+            .app_data_factory(|| RefCell::new(17usize))
+            .endpoint(Endpoint::path("/").method(Method::GET).handler(
+                |data: WorkerData<RefCell<usize>>| async move { data.borrow().to_string() },
+            ))
+            .unwrap();
 
     let app = init_app!(router);
 
@@ -55,7 +57,7 @@ async fn worker_factory_state_is_independent_between_workers() {
     let router = Router::new()
         .app_data_factory(|| RefCell::new(0usize))
         .endpoint(Endpoint::path("/").method(Method::GET).handler(
-            |data: AppData<RefCell<usize>>| async move {
+            |data: WorkerData<RefCell<usize>>| async move {
                 *data.borrow_mut() += 1;
                 data.borrow().to_string()
             },

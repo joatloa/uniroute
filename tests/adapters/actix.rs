@@ -1,6 +1,6 @@
 use actix_web::{App, http::StatusCode, test, web};
 use http::Method;
-use uniroute::{Endpoint, Router, adapters::actix};
+use uniroute::{Endpoint, Router, adapters::actix, extract::Json};
 
 // -------------------- Actix Adapter --------------------
 
@@ -36,12 +36,13 @@ async fn actix_adapter_translates_request_and_response() {
 #[actix_web::test]
 async fn actix_adapter_preserves_request_payload() {
     // ----- Setup
-    let router =
-        Router::new()
-            .endpoint(Endpoint::path("/echo").method(Method::POST).handler(
-                |body: uniroute::JsonBody<serde_json::Value>| async move { body.to_string() },
-            ))
-            .unwrap();
+    let router = Router::new()
+        .endpoint(
+            Endpoint::path("/echo")
+                .method(Method::POST)
+                .handler(|body: Json<serde_json::Value>| async move { body.to_string() }),
+        )
+        .unwrap();
 
     let worker = web::Data::new(router.worker());
 

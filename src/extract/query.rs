@@ -11,14 +11,14 @@ use crate::{error::UnirouteError, request::HttpRequest, types::Payload};
 /// Query parameters are deserialized into `T` using [`serde_urlencoded`].
 /// The target type must implement [`serde::de::DeserializeOwned`].
 ///
-/// `QueryParams<T>` implements [`Deref`] and [`DerefMut`], allowing direct
+/// `Query<T>` implements [`Deref`] and [`DerefMut`], allowing direct
 /// access to the deserialized value.
 ///
 /// # Example
 ///
 /// ```
 /// use serde::Deserialize;
-/// use uniroute::{Endpoint, QueryParams};
+/// use uniroute::{Endpoint, extract::Query};
 ///
 /// #[derive(Deserialize)]
 /// struct Pagination {
@@ -27,7 +27,7 @@ use crate::{error::UnirouteError, request::HttpRequest, types::Payload};
 /// }
 ///
 /// let endpoint = Endpoint::path("/users")
-///     .handler(|query: QueryParams<Pagination>| async move {
+///     .handler(|query: Query<Pagination>| async move {
 ///         format!("Page {}, limit {}", query.page, query.limit)
 ///     });
 /// ```
@@ -39,9 +39,9 @@ use crate::{error::UnirouteError, request::HttpRequest, types::Payload};
 ///
 /// Extraction fails if the query string cannot be deserialized into the
 /// target type.
-pub struct QueryParams<T>(pub T);
+pub struct Query<T>(pub T);
 
-impl<T> Deref for QueryParams<T> {
+impl<T> Deref for Query<T> {
     type Target = T;
 
     fn deref(&self) -> &Self::Target {
@@ -49,7 +49,7 @@ impl<T> Deref for QueryParams<T> {
     }
 }
 
-impl<T> DerefMut for QueryParams<T> {
+impl<T> DerefMut for Query<T> {
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut self.0
     }
@@ -57,7 +57,7 @@ impl<T> DerefMut for QueryParams<T> {
 
 // ----- Extract
 
-impl<T> Extract for QueryParams<T>
+impl<T> Extract for Query<T>
 where
     T: serde::de::DeserializeOwned,
 {
@@ -69,7 +69,7 @@ where
 
         ready(
             serde_urlencoded::from_str(query)
-                .map(QueryParams)
+                .map(Query)
                 .map_err(|err| UnirouteError::Extractor(Box::new(err))),
         )
     }

@@ -11,14 +11,14 @@ use crate::{error::UnirouteError, request::HttpRequest, types::Payload};
 /// Path parameters are deserialized into `T` using [`serde_urlencoded`].
 /// The target type must implement [`serde::de::DeserializeOwned`].
 ///
-/// `PathParams<T>` implements [`Deref`] and [`DerefMut`], allowing direct
+/// `Path<T>` implements [`Deref`] and [`DerefMut`], allowing direct
 /// access to the deserialized value.
 ///
 /// # Example
 ///
 /// ```
 /// use serde::Deserialize;
-/// use uniroute::{Endpoint, PathParams};
+/// use uniroute::{Endpoint, extract::Path};
 ///
 /// #[derive(Deserialize)]
 /// struct UserPath {
@@ -26,7 +26,7 @@ use crate::{error::UnirouteError, request::HttpRequest, types::Payload};
 /// }
 ///
 /// let endpoint = Endpoint::path("/users/{id}")
-///     .handler(|path: PathParams<UserPath>| async move {
+///     .handler(|path: Path<UserPath>| async move {
 ///         format!("User ID: {}", path.id)
 ///     });
 /// ```
@@ -38,9 +38,9 @@ use crate::{error::UnirouteError, request::HttpRequest, types::Payload};
 ///
 /// Extraction fails if the path parameters cannot be serialized or
 /// deserialized into the target type.
-pub struct PathParams<T>(pub T);
+pub struct Path<T>(pub T);
 
-impl<T> Deref for PathParams<T> {
+impl<T> Deref for Path<T> {
     type Target = T;
 
     fn deref(&self) -> &Self::Target {
@@ -48,7 +48,7 @@ impl<T> Deref for PathParams<T> {
     }
 }
 
-impl<T> DerefMut for PathParams<T> {
+impl<T> DerefMut for Path<T> {
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut self.0
     }
@@ -56,7 +56,7 @@ impl<T> DerefMut for PathParams<T> {
 
 // ----- Extract
 
-impl<T> Extract for PathParams<T>
+impl<T> Extract for Path<T>
 where
     T: serde::de::DeserializeOwned,
 {
@@ -70,7 +70,7 @@ where
             .map_err(|err| UnirouteError::Extractor(Box::new(err)))
             .and_then(|query| {
                 serde_urlencoded::from_str::<T>(&query)
-                    .map(PathParams)
+                    .map(Path)
                     .map_err(|err| UnirouteError::Extractor(Box::new(err)))
             });
 

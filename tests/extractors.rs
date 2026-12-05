@@ -3,7 +3,10 @@ mod common;
 use actix_web::{http::StatusCode, test};
 use http::Method;
 use serde::Deserialize;
-use uniroute::{Endpoint, Extension, Headers, JsonBody, PathParams, QueryParams, Router};
+use uniroute::{
+    Endpoint, Router,
+    extract::{Extension, Headers, Json, Path, Query},
+};
 
 #[derive(Deserialize)]
 struct Id {
@@ -29,7 +32,7 @@ async fn extracts_path_parameters() {
         .endpoint(
             Endpoint::path("/users/{id}")
                 .method(Method::GET)
-                .handler(|path: PathParams<Id>| async move { path.id.to_string() }),
+                .handler(|path: Path<Id>| async move { path.id.to_string() }),
         )
         .unwrap();
 
@@ -51,7 +54,7 @@ async fn invalid_path_parameter_is_handled_as_error() {
         .endpoint(
             Endpoint::path("/users/{id}")
                 .method(Method::GET)
-                .handler(|path: PathParams<Id>| async move { path.id.to_string() }),
+                .handler(|path: Path<Id>| async move { path.id.to_string() }),
         )
         .unwrap();
 
@@ -75,7 +78,7 @@ async fn extracts_query_parameters() {
         .endpoint(
             Endpoint::path("/search")
                 .method(Method::GET)
-                .handler(|query: QueryParams<Paging>| async move { query.page.to_string() }),
+                .handler(|query: Query<Paging>| async move { query.page.to_string() }),
         )
         .unwrap();
 
@@ -100,7 +103,7 @@ async fn invalid_query_is_an_extraction_error() {
         .endpoint(
             Endpoint::path("/search")
                 .method(Method::GET)
-                .handler(|query: QueryParams<Paging>| async move { query.page.to_string() }),
+                .handler(|query: Query<Paging>| async move { query.page.to_string() }),
         )
         .unwrap();
 
@@ -158,7 +161,7 @@ async fn extracts_json_body() {
         .endpoint(
             Endpoint::path("/")
                 .method(Method::POST)
-                .handler(|body: JsonBody<Input>| async move { body.name.clone() }),
+                .handler(|body: Json<Input>| async move { body.name.clone() }),
         )
         .unwrap();
 
@@ -186,7 +189,7 @@ async fn malformed_json_is_an_extraction_error() {
         .endpoint(
             Endpoint::path("/")
                 .method(Method::POST)
-                .handler(|body: JsonBody<Input>| async move { body.name.clone() }),
+                .handler(|body: Json<Input>| async move { body.name.clone() }),
         )
         .unwrap();
 
@@ -264,7 +267,7 @@ async fn option_extractor_swallows_inner_extraction_failure() {
     // ----- Setup
     let router = Router::new()
         .endpoint(Endpoint::path("/optional").method(Method::GET).handler(
-            |query: Option<QueryParams<Paging>>| async move {
+            |query: Option<Query<Paging>>| async move {
                 query
                     .map(|value| value.page.to_string())
                     .unwrap_or_else(|| "none".into())
@@ -287,7 +290,7 @@ async fn result_extractor_preserves_inner_extraction_error() {
     // ----- Setup
     let router = Router::new()
         .endpoint(Endpoint::path("/result").method(Method::GET).handler(
-            |query: Result<QueryParams<Paging>, uniroute::UnirouteError>| async move {
+            |query: Result<Query<Paging>, uniroute::UnirouteError>| async move {
                 if query.is_err() { "error" } else { "ok" }
             },
         ))

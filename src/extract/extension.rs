@@ -20,7 +20,7 @@ use crate::{error::UnirouteError, request::HttpRequest, types::Payload};
 /// # Example
 ///
 /// ```
-/// use uniroute::{Endpoint, Extension};
+/// use uniroute::{Endpoint, extract::Extension};
 ///
 /// #[derive(Clone)]
 /// struct User {
