@@ -7,13 +7,42 @@ use std::{
 
 use actix_web::{App, HttpServer, web};
 use axum::{Router as AxumRouter, routing::get};
-use criterion::{Criterion, criterion_group, criterion_main};
+use criterion::{Criterion, Throughput, criterion_group, criterion_main};
+use futures_util::future::join_all;
 use http::Method;
+use serde::Serialize;
 use tokio::{net::TcpListener as TokioTcpListener, runtime::Runtime};
 use uniroute::{
     Endpoint, Router,
     adapters::{actix_adapter, axum_adapter},
 };
+
+// -------------------- JSON Benchmark --------------------
+
+#[derive(Serialize)]
+struct BenchPayload {
+    id: u64,
+    name: &'static str,
+    active: bool,
+    score: f64,
+    tags: [&'static str; 3],
+}
+
+fn json_payload() -> String {
+    let payload = BenchPayload {
+        id: 42,
+        name: "uniroute",
+        active: true,
+        score: 98.5,
+        tags: ["rust", "http", "async"],
+    };
+
+    serde_json::to_string(&payload).unwrap()
+}
+
+async fn json_handler() -> String {
+    json_payload()
+}
 
 // -------------------- Server Helpers --------------------
 fn wait_until_ready(runtime: &Runtime, client: &reqwest::Client, address: SocketAddr) {
@@ -48,8 +77,10 @@ fn spawn_actix_native_server() -> SocketAddr {
         let server = HttpServer::new(|| {
             App::new()
                 .route("/ready", web::get().to(|| async { "ready" }))
-                .route("/native", web::get().to(|| async { "ok" }))
+                .route("/bench", web::get().to(|| async { "ok" }))
+                .route("/json", web::get().to(json_handler))
         })
+        .workers(2)
         .listen(listener)
         .unwrap()
         .run();
@@ -66,11 +97,14 @@ fn spawn_actix_adapter_server() -> SocketAddr {
 
     // ----- Uniroute Router
     let router = Router::new()
-        .endpoint(
-            Endpoint::path("/uniroute")
+        .endpoints(vec![
+            Endpoint::path("/bench")
                 .method(Method::GET)
                 .handler(|| async { "ok" }),
-        )
+            Endpoint::path("/json")
+                .method(Method::GET)
+                .handler(|| async { json_payload() }),
+        ])
         .unwrap();
 
     // ----- Server
@@ -83,6 +117,7 @@ fn spawn_actix_adapter_server() -> SocketAddr {
                 .app_data(worker)
                 .default_service(web::to(actix_adapter::handler))
         })
+        .workers(2)
         .listen(listener)
         .unwrap()
         .run();
@@ -104,7 +139,8 @@ fn spawn_axum_native_server() -> SocketAddr {
 
         let app = AxumRouter::new()
             .route("/ready", get(|| async { "ready" }))
-            .route("/native", get(|| async { "ok" }));
+            .route("/bench", get(|| async { "ok" }))
+            .route("/json", get(json_handler));
 
         let listener =
             runtime.block_on(async { TokioTcpListener::bind("127.0.0.1:0").await.unwrap() });
@@ -125,11 +161,14 @@ fn spawn_axum_adapter_server() -> SocketAddr {
 
     // ----- Uniroute Router
     let router = Router::new()
-        .endpoint(
-            Endpoint::path("/uniroute")
+        .endpoints(vec![
+            Endpoint::path("/bench")
                 .method(Method::GET)
                 .handler(|| async { "ok" }),
-        )
+            Endpoint::path("/json")
+                .method(Method::GET)
+                .handler(|| async { json_payload() }),
+        ])
         .unwrap();
 
     // ----- Server
@@ -154,12 +193,194 @@ fn spawn_axum_adapter_server() -> SocketAddr {
     receiver.recv().unwrap()
 }
 
-// -------------------- Adapter Overhead --------------------
+// -------------------- Single Request Benchmarks --------------------
+fn adapter_comparison(
+    c: &mut Criterion,
+    runtime: &Runtime,
+    client: &reqwest::Client,
+    actix_native: SocketAddr,
+    actix_adapted: SocketAddr,
+    axum_native: SocketAddr,
+    axum_adapted: SocketAddr,
+) {
+    // ----- Benchmark
+    let mut group = c.benchmark_group("adapter_overhead");
 
-fn adapter_comparison(c: &mut Criterion) {
+    group.bench_function("actix_native", |b| {
+        b.to_async(runtime).iter(|| async {
+            let response = client
+                .get(format!("http://{actix_native}/bench"))
+                .send()
+                .await
+                .unwrap();
+
+            let _ = response.bytes().await.unwrap();
+        })
+    });
+
+    group.bench_function("uniroute_actix_adapter", |b| {
+        b.to_async(runtime).iter(|| async {
+            let response = client
+                .get(format!("http://{actix_adapted}/bench"))
+                .send()
+                .await
+                .unwrap();
+
+            let _ = response.bytes().await.unwrap();
+        })
+    });
+
+    group.bench_function("axum_native", |b| {
+        b.to_async(runtime).iter(|| async {
+            let response = client
+                .get(format!("http://{axum_native}/bench"))
+                .send()
+                .await
+                .unwrap();
+
+            let _ = response.bytes().await.unwrap();
+        })
+    });
+
+    group.bench_function("uniroute_axum_adapter", |b| {
+        b.to_async(runtime).iter(|| async {
+            let response = client
+                .get(format!("http://{axum_adapted}/bench"))
+                .send()
+                .await
+                .unwrap();
+
+            let _ = response.bytes().await.unwrap();
+        })
+    });
+
+    group.finish();
+}
+
+fn json_comparison(
+    c: &mut Criterion,
+    runtime: &Runtime,
+    client: &reqwest::Client,
+    actix_native: SocketAddr,
+    actix_adapted: SocketAddr,
+    axum_native: SocketAddr,
+    axum_adapted: SocketAddr,
+) {
+    // ----- Benchmark
+    let mut group = c.benchmark_group("json_overhead");
+
+    group.bench_function("actix_native", |b| {
+        b.to_async(runtime).iter(|| async {
+            let response = client
+                .get(format!("http://{actix_native}/json"))
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+
+            let _ = response.bytes().await.unwrap();
+        })
+    });
+
+    group.bench_function("uniroute_actix_adapter", |b| {
+        b.to_async(runtime).iter(|| async {
+            let response = client
+                .get(format!("http://{actix_adapted}/json"))
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+
+            let _ = response.bytes().await.unwrap();
+        })
+    });
+
+    group.bench_function("axum_native", |b| {
+        b.to_async(runtime).iter(|| async {
+            let response = client
+                .get(format!("http://{axum_native}/json"))
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+
+            let _ = response.bytes().await.unwrap();
+        })
+    });
+
+    group.bench_function("uniroute_axum_adapter", |b| {
+        b.to_async(runtime).iter(|| async {
+            let response = client
+                .get(format!("http://{axum_adapted}/json"))
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+
+            let _ = response.bytes().await.unwrap();
+        })
+    });
+
+    group.finish();
+}
+
+// -------------------- Concurrent Request Benchmarks --------------------
+
+fn concurrent_comparison(
+    c: &mut Criterion,
+    runtime: &Runtime,
+    client: &reqwest::Client,
+    group_name: &str,
+    name: &str,
+    address: SocketAddr,
+    path: &str,
+) {
+    // ----- Setup
+    let url = format!("http://{address}{path}");
+    let mut group = c.benchmark_group(format!("{group_name}/{name}"));
+
+    // ----- Concurrency Levels
+    for concurrency in [1, 10, 100, 500] {
+        group.throughput(Throughput::Elements(concurrency as u64));
+
+        group.bench_function(format!("{concurrency}_requests"), |b| {
+            b.to_async(runtime).iter(|| async {
+                // ----- Execute Concurrent Requests
+                let requests = (0..concurrency).map(|_| async {
+                    let response = client
+                        .get(&url)
+                        .send()
+                        .await
+                        .unwrap()
+                        .error_for_status()
+                        .unwrap();
+
+                    let _ = response.bytes().await.unwrap();
+                });
+
+                join_all(requests).await;
+            })
+        });
+    }
+
+    group.finish();
+}
+
+// -------------------- Adapter Benchmarks --------------------
+
+fn adapter_benchmarks(c: &mut Criterion) {
     // ----- Setup
     let runtime = Runtime::new().unwrap();
-    let client = reqwest::Client::new();
+
+    let client = reqwest::Client::builder()
+        .pool_max_idle_per_host(500)
+        .tcp_nodelay(true)
+        .build()
+        .unwrap();
 
     // ----- Start Servers
     let actix_native = spawn_actix_native_server();
@@ -173,61 +394,105 @@ fn adapter_comparison(c: &mut Criterion) {
         wait_until_ready(&runtime, &client, address);
     }
 
-    // ----- Benchmark
-    let mut group = c.benchmark_group("adapter_overhead");
+    // ----- Single Request Benchmarks
+    adapter_comparison(
+        c,
+        &runtime,
+        &client,
+        actix_native,
+        actix_adapted,
+        axum_native,
+        axum_adapted,
+    );
 
-    group.bench_function("actix_native", |b| {
-        b.to_async(&runtime).iter(|| async {
-            let response = client
-                .get(format!("http://{actix_native}/native"))
-                .send()
-                .await
-                .unwrap();
+    json_comparison(
+        c,
+        &runtime,
+        &client,
+        actix_native,
+        actix_adapted,
+        axum_native,
+        axum_adapted,
+    );
 
-            let _ = response.bytes().await.unwrap();
-        })
-    });
+    // ----- Concurrent Plain Text Benchmarks
+    concurrent_comparison(
+        c,
+        &runtime,
+        &client,
+        "concurrency",
+        "actix_native",
+        actix_native,
+        "/bench",
+    );
+    concurrent_comparison(
+        c,
+        &runtime,
+        &client,
+        "concurrency",
+        "uniroute_actix_adapter",
+        actix_adapted,
+        "/bench",
+    );
+    concurrent_comparison(
+        c,
+        &runtime,
+        &client,
+        "concurrency",
+        "axum_native",
+        axum_native,
+        "/bench",
+    );
+    concurrent_comparison(
+        c,
+        &runtime,
+        &client,
+        "concurrency",
+        "uniroute_axum_adapter",
+        axum_adapted,
+        "/bench",
+    );
 
-    group.bench_function("uniroute_actix_adapter", |b| {
-        b.to_async(&runtime).iter(|| async {
-            let response = client
-                .get(format!("http://{actix_adapted}/uniroute"))
-                .send()
-                .await
-                .unwrap();
-
-            let _ = response.bytes().await.unwrap();
-        })
-    });
-
-    group.bench_function("axum_native", |b| {
-        b.to_async(&runtime).iter(|| async {
-            let response = client
-                .get(format!("http://{axum_native}/native"))
-                .send()
-                .await
-                .unwrap();
-
-            let _ = response.bytes().await.unwrap();
-        })
-    });
-
-    group.bench_function("uniroute_axum_adapter", |b| {
-        b.to_async(&runtime).iter(|| async {
-            let response = client
-                .get(format!("http://{axum_adapted}/uniroute"))
-                .send()
-                .await
-                .unwrap();
-
-            let _ = response.bytes().await.unwrap();
-        })
-    });
-
-    group.finish();
+    // ----- Concurrent JSON Benchmarks
+    concurrent_comparison(
+        c,
+        &runtime,
+        &client,
+        "json_concurrency",
+        "actix_native",
+        actix_native,
+        "/json",
+    );
+    concurrent_comparison(
+        c,
+        &runtime,
+        &client,
+        "json_concurrency",
+        "uniroute_actix_adapter",
+        actix_adapted,
+        "/json",
+    );
+    concurrent_comparison(
+        c,
+        &runtime,
+        &client,
+        "json_concurrency",
+        "axum_native",
+        axum_native,
+        "/json",
+    );
+    concurrent_comparison(
+        c,
+        &runtime,
+        &client,
+        "json_concurrency",
+        "uniroute_axum_adapter",
+        axum_adapted,
+        "/json",
+    );
 }
 
 // -------------------- Criterion --------------------
 
-criterion_group!(benches, adapter_comparison);
+criterion_group!(benches, adapter_benchmarks);
 criterion_main!(benches);
