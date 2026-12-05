@@ -1,5 +1,5 @@
 use uniroute::{
-    utoipa::openapi::{
+    utoipa_openapi::{
         path::ParameterBuilder,
         schema::{Array, ObjectBuilder, Type},
     },

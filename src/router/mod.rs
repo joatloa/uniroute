@@ -54,7 +54,7 @@ pub use error::RouteError;
 mod router;
 
 /// Internal route representation and shared router configuration.
-pub(crate) use router::{RegisteredRoute, RouterInner, generate_openapi};
+pub(crate) use router::{RegisteredRoute, RouterInner};
 
 /// The application router used to configure routes and request processing.
 pub use router::Router;

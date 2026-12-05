@@ -6,7 +6,11 @@ autotests = false
 autobenches = false
 
 [workspace]
-members = ["examples/actix-web", "examples/actix-web-openapi"]
+members = [
+    "examples/actix-web",
+    "examples/openapi-manual",
+    "examples/openapi-macros"
+]
 default-members = ["."]
 resolver = "3"
 

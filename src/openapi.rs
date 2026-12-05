@@ -3,22 +3,15 @@ use std::collections::HashSet;
 use serde_json::{Map, Value, json};
 use thiserror::Error;
 use utoipa::openapi::{
-    Components, ExternalDocs, OpenApiVersion, Server, Tag, path::ParameterIn,
+    Components, ExternalDocs, Info, OpenApi, OpenApiVersion, Paths, Server, Tag, path::ParameterIn,
     security::SecurityRequirement,
 };
 
-use crate::endpoint::{Content, OpenApiMetadata, Response};
+use crate::endpoint::{Content, OpenApiMetadata, Response, UtoipaPathMetadata};
 
 // -------------------- Configuration --------------------
 
 /// Document-level configuration for generated OpenAPI documents.
-///
-/// Operation-specific metadata belongs in [`OpenApiMetadata`]. This
-/// configuration describes the document as a whole.
-///
-/// The default configuration enables two built-in routes:
-/// `/api/reference` for Scalar and `/api/openapi.json` for the generated
-/// OpenAPI document. Both routes can be customized or disabled.
 #[derive(Clone)]
 pub struct OpenApiConfig {
     /// Title used in the generated OpenAPI document.
@@ -28,13 +21,9 @@ pub struct OpenApiConfig {
     pub document_version: String,
 
     /// Path serving the Scalar API reference page.
-    ///
-    /// Set to `None` to disable the reference page.
     pub reference_path: Option<String>,
 
     /// Path serving the generated OpenAPI JSON document.
-    ///
-    /// Set to `None` to disable the JSON endpoint.
     pub json_path: Option<String>,
 
     /// Whether both built-in OpenAPI routes are disabled.
@@ -128,7 +117,11 @@ impl OpenApiConfig {
 }
 
 fn normalize_openapi_path(path: String) -> String {
-    if path.starts_with('/') { path } else { format!("/{path}") }
+    if path.starts_with('/') {
+        path
+    } else {
+        format!("/{path}")
+    }
 }
 
 // -------------------- Errors --------------------
@@ -143,6 +136,30 @@ pub enum OpenApiError {
     /// Two operations use the same operation ID.
     #[error("duplicate OpenAPI operation ID `{0}`")]
     DuplicateOperationId(String),
+
+    /// Two operations use the same path and HTTP method.
+    #[error("duplicate OpenAPI operation `{method}` for path `{path}`")]
+    DuplicateOperation {
+        /// The route path containing the duplicate operation.
+        path: String,
+
+        /// The duplicated HTTP method.
+        method: String,
+    },
+
+    /// Two components use the same name but have different definitions.
+    #[error("conflicting OpenAPI component `{name}` in `{category}`")]
+    DuplicateComponent {
+        /// The component category.
+        category: String,
+
+        /// The component name.
+        name: String,
+    },
+
+    /// The supplied OpenAPI document has an invalid structure.
+    #[error("invalid OpenAPI document: {0}")]
+    InvalidDocument(String),
 
     /// An operation declares the same parameter more than once.
     #[error("duplicate parameter `{name}` in `{location}` for path `{path}`")]
@@ -181,11 +198,6 @@ pub enum OpenApiError {
 // -------------------- HTTP Methods --------------------
 
 /// Converts a supported HTTP method into its lowercase OpenAPI operation key.
-///
-/// OpenAPI uses lowercase method names as keys under a path item, such as
-/// `get`, `post`, or `delete`.
-///
-/// Returns `None` for methods that are not supported as OpenAPI operations.
 pub(crate) fn openapi_method_name(method: &http::Method) -> Option<&'static str> {
     match method.as_str() {
         "GET" => Some("get"),
@@ -196,6 +208,7 @@ pub(crate) fn openapi_method_name(method: &http::Method) -> Option<&'static str>
         "HEAD" => Some("head"),
         "PATCH" => Some("patch"),
         "TRACE" => Some("trace"),
+        "QUERY" => Some("query"),
         _ => None,
     }
 }
@@ -218,11 +231,10 @@ pub(crate) fn validate_operation(
 
     for parameter in &metadata.parameters {
         let location = match parameter.parameter_in {
-            ParameterIn::Query => "query",
+            ParameterIn::Query | ParameterIn::QueryString => "query",
             ParameterIn::Header => "header",
             ParameterIn::Path => "path",
             ParameterIn::Cookie => "cookie",
-            ParameterIn::QueryString => "query",
         }
         .to_string();
 
@@ -267,8 +279,6 @@ pub(crate) fn validate_operation(
     Ok(())
 }
 
-/// Extracts parameter names from a route path containing `{parameter}`
-/// placeholders.
 fn path_parameters(path: &str) -> Vec<&str> {
     let mut parameters = Vec::new();
     let mut remaining = path;
@@ -346,7 +356,6 @@ pub(crate) fn openapi_operation(metadata: &OpenApiMetadata) -> Result<Value, Ope
         );
     }
 
-    // OpenAPI requires every operation to define at least one response.
     if responses.is_empty() {
         responses.insert(
             "200".into(),
@@ -411,4 +420,264 @@ pub(crate) fn openapi_content(content: &[Content]) -> Result<Value, OpenApiError
     }
 
     Ok(Value::Object(contents))
+}
+
+// -------------------- Generation --------------------
+
+/// Generates an OpenAPI document from manual metadata, Utoipa operations,
+/// an optional imported document, and document-level configuration.
+pub(crate) fn generate_openapi(
+    operations: &[(String, http::Method, OpenApiMetadata)],
+    utoipa_paths: &[UtoipaPathMetadata],
+    imported_document: Option<&OpenApi>,
+    config: Option<&OpenApiConfig>,
+    title: String,
+    version: String,
+) -> Result<OpenApi, OpenApiError> {
+    // ----- Initialize Document
+
+    let mut document = if let Some(imported_document) = imported_document {
+        serde_json::to_value(imported_document)?
+    } else {
+        let paths = serde_json::from_value::<Paths>(Value::Object(Map::new()))?;
+
+        serde_json::to_value(OpenApi::new(Info::new(title, version), paths))?
+    };
+
+    // ----- Collect Existing Operation IDs
+
+    let mut operation_ids = HashSet::new();
+
+    if let Some(paths) = document.get("paths").and_then(Value::as_object) {
+        collect_operation_ids(paths, &mut operation_ids)?;
+    }
+
+    // ----- Collect Utoipa Schemas
+
+    for utoipa_path in utoipa_paths {
+        for (name, schema) in (utoipa_path.schemas)()? {
+            merge_component_entry(&mut document, "schemas", &name, schema)?;
+        }
+    }
+
+    // ----- Get Mutable Paths
+
+    let document_object = document
+        .as_object_mut()
+        .ok_or_else(|| OpenApiError::InvalidDocument("document root must be an object".into()))?;
+
+    let paths = document_object
+        .entry("paths")
+        .or_insert_with(|| Value::Object(Map::new()))
+        .as_object_mut()
+        .ok_or_else(|| OpenApiError::InvalidDocument("`paths` must be an object".into()))?;
+
+    // ----- Merge Manual Operations
+
+    for (path, method, metadata) in operations {
+        let Some(method_name) = openapi_method_name(method) else {
+            continue;
+        };
+
+        validate_operation(path, metadata, &mut operation_ids)?;
+
+        let operation = openapi_operation(metadata)?;
+
+        merge_operation(paths, path, method_name, operation)?;
+    }
+
+    // ----- Merge Utoipa Operations
+
+    for utoipa_path in utoipa_paths {
+        let operation = (utoipa_path.operation)()?;
+
+        for method in &utoipa_path.methods {
+            let Some(method_name) = openapi_method_name(method) else {
+                continue;
+            };
+
+            if let Some(operation_id) = operation.get("operationId").and_then(Value::as_str) {
+                if !operation_ids.insert(operation_id.to_string()) {
+                    return Err(OpenApiError::DuplicateOperationId(operation_id.to_string()));
+                }
+            }
+
+            merge_operation(paths, &utoipa_path.path, method_name, operation.clone())?;
+        }
+    }
+
+    // ----- Apply Document Configuration
+
+    if let Some(config) = config {
+        apply_config(&mut document, config)?;
+    }
+
+    // ----- Deserialize Document
+
+    Ok(serde_json::from_value(document)?)
+}
+
+// -------------------- Document Merging --------------------
+
+fn collect_operation_ids(
+    paths: &Map<String, Value>,
+    operation_ids: &mut HashSet<String>,
+) -> Result<(), OpenApiError> {
+    const METHODS: &[&str] = &[
+        "get", "post", "put", "delete", "options", "head", "patch", "trace", "query",
+    ];
+
+    for path_item in paths.values() {
+        let Some(path_item) = path_item.as_object() else {
+            continue;
+        };
+
+        for method in METHODS {
+            let Some(operation) = path_item.get(*method) else {
+                continue;
+            };
+
+            let Some(operation_id) = operation.get("operationId").and_then(Value::as_str) else {
+                continue;
+            };
+
+            if !operation_ids.insert(operation_id.to_string()) {
+                return Err(OpenApiError::DuplicateOperationId(operation_id.to_string()));
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn merge_operation(
+    paths: &mut Map<String, Value>,
+    path: &str,
+    method: &str,
+    operation: Value,
+) -> Result<(), OpenApiError> {
+    let path_item = paths
+        .entry(path.to_string())
+        .or_insert_with(|| Value::Object(Map::new()))
+        .as_object_mut()
+        .ok_or_else(|| {
+            OpenApiError::InvalidDocument(format!("path item `{path}` must be an object"))
+        })?;
+
+    if path_item.contains_key(method) {
+        return Err(OpenApiError::DuplicateOperation {
+            path: path.to_string(),
+            method: method.to_string(),
+        });
+    }
+
+    path_item.insert(method.to_string(), operation);
+
+    Ok(())
+}
+
+fn merge_component_entry(
+    document: &mut Value,
+    category: &str,
+    name: &str,
+    value: Value,
+) -> Result<(), OpenApiError> {
+    let root = document
+        .as_object_mut()
+        .ok_or_else(|| OpenApiError::InvalidDocument("document root must be an object".into()))?;
+
+    let components = root
+        .entry("components")
+        .or_insert_with(|| Value::Object(Map::new()))
+        .as_object_mut()
+        .ok_or_else(|| OpenApiError::InvalidDocument("`components` must be an object".into()))?;
+
+    let entries = components
+        .entry(category.to_string())
+        .or_insert_with(|| Value::Object(Map::new()))
+        .as_object_mut()
+        .ok_or_else(|| {
+            OpenApiError::InvalidDocument(format!(
+                "component category `{category}` must be an object"
+            ))
+        })?;
+
+    if let Some(existing) = entries.get(name) {
+        if existing == &value {
+            return Ok(());
+        }
+
+        return Err(OpenApiError::DuplicateComponent {
+            category: category.to_string(),
+            name: name.to_string(),
+        });
+    }
+
+    entries.insert(name.to_string(), value);
+
+    Ok(())
+}
+
+fn merge_components(document: &mut Value, additions: &Components) -> Result<(), OpenApiError> {
+    let additions = serde_json::to_value(additions)?;
+
+    let additions = additions
+        .as_object()
+        .ok_or_else(|| OpenApiError::InvalidDocument("components must be an object".into()))?;
+
+    for (category, entries) in additions {
+        let Some(entries) = entries.as_object() else {
+            continue;
+        };
+
+        for (name, value) in entries {
+            merge_component_entry(document, category, name, value.clone())?;
+        }
+    }
+
+    Ok(())
+}
+
+fn apply_config(document: &mut Value, config: &OpenApiConfig) -> Result<(), OpenApiError> {
+    let root = document
+        .as_object_mut()
+        .ok_or_else(|| OpenApiError::InvalidDocument("document root must be an object".into()))?;
+
+    if let Some(version) = &config.version {
+        root.insert("openapi".into(), serde_json::to_value(version)?);
+    }
+
+    if let Some(servers) = &config.servers {
+        root.insert("servers".into(), serde_json::to_value(servers)?);
+    }
+
+    if let Some(components) = &config.components {
+        merge_components(document, components)?;
+    }
+
+    let root = document
+        .as_object_mut()
+        .ok_or_else(|| OpenApiError::InvalidDocument("document root must be an object".into()))?;
+
+    if let Some(security) = &config.security {
+        root.insert("security".into(), serde_json::to_value(security)?);
+    }
+
+    if let Some(tags) = &config.tags {
+        root.insert("tags".into(), serde_json::to_value(tags)?);
+    }
+
+    if let Some(external_docs) = &config.external_docs {
+        root.insert("externalDocs".into(), serde_json::to_value(external_docs)?);
+    }
+
+    if let Some(dialect) = &config.json_schema_dialect {
+        root.insert("jsonSchemaDialect".into(), json!(dialect));
+    }
+
+    if let Some(self_uri) = &config.self_uri {
+        root.insert("$self".into(), json!(self_uri));
+    }
+
+    Ok(())
 }

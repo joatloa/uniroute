@@ -2,13 +2,15 @@ use std::{collections::HashMap, rc::Rc, sync::Arc};
 
 use http::{HeaderValue, Method, header::ALLOW};
 use matchit::Router as PathRouter;
+use utoipa::openapi::OpenApi;
 
 use crate::{
     Extensions, HttpRequest, HttpResponse, OpenApiMetadata,
+    endpoint::UtoipaPathMetadata,
     error::UnirouteError,
     middleware::{MiddlewareFunction, compose},
-    openapi::OpenApiConfig,
-    router::{RegisteredRoute, RouterInner, generate_openapi},
+    openapi::{OpenApiConfig, generate_openapi},
+    router::{RegisteredRoute, RouterInner},
     types::{BoxBody, OnRequest, OnRequestHandler, OnResponseHandler, Payload, SharedAppData},
 };
 
@@ -61,6 +63,8 @@ impl WorkerRouter {
         let on_response = self.inner.on_response.clone();
         let openapi_operations = self.inner.openapi_operations.clone();
         let openapi_config = self.inner.openapi_config.clone();
+        let utoipa_paths = self.inner.utoipa_paths.clone();
+        let imported_document = self.inner.openapi_document.clone();
 
         let terminal: MiddlewareFunction = Box::new(move |request, payload| {
             Box::pin(dispatch(
@@ -68,6 +72,8 @@ impl WorkerRouter {
                 on_request.clone(),
                 on_response.clone(),
                 openapi_operations.clone(),
+                utoipa_paths.clone(),
+                imported_document.clone(),
                 openapi_config.clone(),
                 request,
                 payload,
@@ -133,12 +139,13 @@ async fn dispatch(
     on_request: Option<OnRequestHandler>,
     on_response: Option<OnResponseHandler>,
     openapi_operations: Vec<(String, Method, OpenApiMetadata)>,
+    utoipa_paths: Vec<UtoipaPathMetadata>,
+    imported_document: Option<Arc<OpenApi>>,
     openapi_config: Option<OpenApiConfig>,
     mut request: HttpRequest,
     mut payload: Payload,
 ) -> Result<HttpResponse<BoxBody>, UnirouteError> {
     // ----- On request
-
     if let Some(on_request) = on_request {
         match on_request(request, payload).await? {
             OnRequest::Request {
@@ -156,11 +163,12 @@ async fn dispatch(
     }
 
     // ----- Built-in OpenAPI routes
-
     if let Some(config) = openapi_config.as_ref().filter(|config| !config.disabled) {
         if let Some(response) = openapi_response(
             config,
             &openapi_operations,
+            &utoipa_paths,
+            imported_document.as_deref(),
             request.path(),
             request.method(),
         )? {
@@ -169,7 +177,6 @@ async fn dispatch(
     }
 
     // ----- Route matching
-
     let matched = match routes.at(&*request.path()) {
         Ok(matched) => matched,
         Err(_) => {
@@ -206,7 +213,6 @@ async fn dispatch(
     let (handler, middlewares) = route.clone_parts();
 
     // ----- Handler
-
     let terminal: MiddlewareFunction = Box::new(move |request, mut payload| {
         Box::pin(async move {
             let response = handler.call(&request, &mut payload).await?;
@@ -230,13 +236,15 @@ async fn dispatch(
 fn openapi_response(
     config: &OpenApiConfig,
     operations: &[(String, Method, OpenApiMetadata)],
+    utoipa_paths: &[UtoipaPathMetadata],
+    imported_document: Option<&OpenApi>,
     path: &str,
     method: &Method,
 ) -> Result<Option<HttpResponse<BoxBody>>, UnirouteError> {
     let is_reference = config.reference_path.as_deref() == Some(path);
     let is_json = config.json_path.as_deref() == Some(path);
 
-    if !is_reference && !is_json {
+    if config.disabled || (!is_reference && !is_json) {
         return Ok(None);
     }
 
@@ -244,11 +252,14 @@ fn openapi_response(
         let response = HttpResponse::MethodNotAllowed()
             .insert_header(ALLOW, HeaderValue::from_static("GET"))
             .finish();
+
         return Ok(Some(response));
     }
 
     let document = generate_openapi(
         operations,
+        utoipa_paths,
+        imported_document,
         Some(config),
         config.title.clone(),
         config.document_version.clone(),
@@ -259,6 +270,7 @@ fn openapi_response(
         let response = HttpResponse::Ok()
             .json(&document)
             .map_err(|error| UnirouteError::Serialization(Box::new(error)))?;
+
         return Ok(Some(response));
     }
 
@@ -267,6 +279,7 @@ fn openapi_response(
     };
 
     let html = scalar_reference_html(spec_url);
+
     Ok(Some(
         HttpResponse::Ok()
             .content_type("text/html; charset=utf-8")
@@ -275,8 +288,10 @@ fn openapi_response(
 }
 
 /// Builds the HTML document hosting Scalar's API reference component.
+/// Builds the HTML document hosting Scalar's API reference component.
 fn scalar_reference_html(spec_url: &str) -> String {
-    let spec_url = html_attribute_escape(spec_url);
+    let spec_url =
+        serde_json::to_string(spec_url).expect("Failed to serialize OpenAPI specification URL");
 
     format!(
         r#"<!doctype html>
@@ -285,21 +300,23 @@ fn scalar_reference_html(spec_url: &str) -> String {
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>API Reference</title>
-  <style>html,body{{margin:0;min-height:100%;}}</style>
+  <style>
+    html, body {{
+      margin: 0;
+      min-height: 100%;
+    }}
+  </style>
 </head>
 <body>
+  <div id="app"></div>
+
   <script src="https://cdn.jsdelivr.net/npm/@scalar/api-reference"></script>
-  <scalar-api-reference spec-url="{spec_url}"></scalar-api-reference>
+  <script>
+    Scalar.createApiReference('#app', {{
+      url: {spec_url}
+    }});
+  </script>
 </body>
 </html>"#
     )
-}
-
-/// Escapes a value before inserting it into a quoted HTML attribute.
-fn html_attribute_escape(value: &str) -> String {
-    value
-        .replace('&', "&amp;")
-        .replace('"', "&quot;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
 }

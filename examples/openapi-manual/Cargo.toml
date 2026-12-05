@@ -1,8 +1,9 @@
 
 [package]
-name = "uniroute-actix-openapi-example"
+name = "uniroute-openapi-manual-example"
 version = "0.1.0"
 edition = "2021"
+publish = false
 
 [dependencies]
 # HTTP Server

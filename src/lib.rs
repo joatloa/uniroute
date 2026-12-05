@@ -145,15 +145,18 @@ pub mod openapi;
 /// OpenAPI document configuration and generation errors.
 pub use openapi::{OpenApiConfig, OpenApiError};
 
-/// Re-export of utopia ( openapi backend )
-pub use utoipa;
+/// Re-exports Utoipa's OpenAPI types.
+pub use utoipa::openapi as utoipa_openapi;
 
 /// Commonly used OpenAPI types.
-pub use utoipa::openapi::{
-    Components, ExternalDocs, OpenApi as OpenApiDocument, OpenApiVersion, Required, Schema, Server,
-    Tag,
-    path::{Parameter as OpenApiParameter, ParameterIn},
-    security::{SecurityRequirement, SecurityScheme},
+pub use utoipa::{
+    OpenApi, ToSchema,
+    openapi::{
+        Components, ExternalDocs, OpenApi as OpenApiDocument, OpenApiVersion, Required, Schema,
+        Server, Tag,
+        path::{Parameter as OpenApiParameter, ParameterIn},
+        security::{SecurityRequirement, SecurityScheme},
+    },
 };
 
 // ---------- Middleware
