@@ -1395,9 +1395,6 @@ name = "uniroute-actix-example"
 version = "0.1.0"
 dependencies = [
  "actix-web",
- "bytes",
- "http 1.6.0",
- "http-body-util",
  "serde",
  "serde_json",
  "uniroute",

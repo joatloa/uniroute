@@ -6,10 +6,11 @@ use serde_json::{Map, Value};
 use utoipa::openapi::{Info, OpenApi, Paths};
 
 use crate::{
-    Endpoint, Extensions, HttpRequest, HttpResponse,
+    Endpoint, Extensions, HttpRequest, HttpResponse, Next,
     endpoint::OpenApiMetadata,
     error::UnirouteError,
-    handler::{ErasedHandler, HandlerMatch},
+    handler::ErasedHandler,
+    middleware::{ErasedMiddleware, MiddlewareFunction, compose, erase_middleware},
     openapi::{openapi_method_name, openapi_operation},
     types::{BoxBody, OnRequest, OnRequestHandler, OnResponseHandler, Payload},
 };
@@ -37,36 +38,60 @@ pub enum RouteError {
     Matchit(#[from] matchit::InsertError),
 }
 
+// -------------------- Registered routes --------------------
+
+/// Stores the handler and middleware registered for a route and HTTP method.
+///
+/// Each HTTP method registered for an endpoint receives its own
+/// `RegisteredRoute`, containing a clone of the endpoint's handler and
+/// middleware chain.
+struct RegisteredRoute {
+    handler: Box<dyn ErasedHandler>,
+    middlewares: Vec<Box<dyn ErasedMiddleware>>,
+}
+
+impl RegisteredRoute {
+    /// Clones the handler and middleware chain stored in this route.
+    ///
+    /// The returned values can be moved into a request's execution pipeline
+    /// without borrowing the route table. Middleware is cloned in registration
+    /// order; composition determines the execution order.
+    fn clone_parts(&self) -> (Box<dyn ErasedHandler>, Vec<Box<dyn ErasedMiddleware>>) {
+        (
+            self.handler.clone_box(),
+            self.middlewares
+                .iter()
+                .map(|middleware| middleware.clone_box())
+                .collect(),
+        )
+    }
+}
+
 // -------------------- Router --------------------
 
 /// Stores registered routes and handles incoming HTTP requests.
 ///
-/// A `Router` associates route paths with handlers registered for specific
-/// HTTP methods. It also provides request and response hooks, shared
-/// application data, and OpenAPI document generation.
+/// Router middleware runs before route matching. Endpoint middleware
+/// runs after a route has been matched and before its handler.
 ///
-/// Routes are registered using [`endpoint`](Self::endpoint) or
-/// [`extend_endpoints`](Self::extend_endpoints). The router can then
-/// process incoming requests through [`handle`](Self::handle).
+/// The last registered middleware at each level executes first.
 ///
 /// # Request processing
 ///
-/// Requests are processed in the following order:
+/// 1. Router middleware runs.
+/// 2. The on-request hook runs.
+/// 3. The router matches the request path and method.
+/// 4. Endpoint middleware runs for a matched route.
+/// 5. The handler executes.
+/// 6. The on-response hook runs after a successful handler response.
+/// 7. Responses travel back through endpoint and router middleware.
 ///
-/// 1. The optional on-request hook runs. It can modify the request and
-///    payload or return a response immediately.
-/// 2. The router matches the request path and HTTP method.
-/// 3. The matched handler extracts its arguments and produces a response.
-/// 4. The optional on-response hook processes the response.
-///
-/// If no route matches the request path, `handle` returns `Ok(None)`.
-/// If the path matches but the method is not registered, it returns
-/// a `405 Method Not Allowed` response with an `Allow` header.
+/// Router middleware also receives 404 and 405 responses.
 ///
 /// # Example
 ///
 /// ```
-/// use uniroute::{Endpoint, Router, Method};
+/// use uniroute::{Endpoint, Method, Router};
 ///
 /// let router = Router::new()
 ///     .endpoint(
@@ -78,15 +103,16 @@ pub enum RouteError {
 /// ```
 #[derive(Default)]
 pub struct Router {
-    pub(crate) routes: PathRouter<HashMap<Method, Box<dyn ErasedHandler>>>,
+    routes: Arc<PathRouter<HashMap<Method, RegisteredRoute>>>,
 
-    // OpenAPI metadata, stored per registered path and method.
     openapi_operations: Vec<(String, Method, OpenApiMetadata)>,
 
     pub(crate) extensions: Arc<Extensions>,
 
-    pub(crate) on_request: Option<OnRequestHandler>,
-    pub(crate) on_response: Option<OnResponseHandler>,
+    on_request: Option<OnRequestHandler>,
+    on_response: Option<OnResponseHandler>,
+
+    middlewares: Vec<Box<dyn ErasedMiddleware>>,
 }
 
 impl Router {
@@ -108,15 +134,16 @@ impl Router {
 
     /// Processes an incoming request and returns its response, if handled.
     ///
-    /// The request and payload are first passed through the optional
-    /// on-request hook. The router then matches the request path and method,
-    /// invokes the corresponding handler, and finally runs the optional
-    /// on-response hook.
+    //// Router middleware runs first, followed by the on-request hook.
+    /// The router then matches the request path and method, invokes endpoint
+    /// middleware and the corresponding handler, and finally runs the
+    /// on-response hook after a successful handler response.
     ///
     /// Returns:
     ///
-    /// - `Ok(Some(response))` when a response was produced.
-    /// - `Ok(None)` when no registered route matches the request path.
+    /// - `Ok(Some(response))` when request processing produces a response.
+    /// - `Ok(None)` is reserved for compatibility and is not currently returned
+    ///   by this implementation.
     /// - `Err(error)` when request processing fails.
     ///
     /// When a path matches but the requested HTTP method is not registered,
@@ -127,85 +154,68 @@ impl Router {
     /// route matching and handler execution.
     pub async fn handle(
         &self,
-        mut request: HttpRequest,
-        mut payload: Payload,
+        request: HttpRequest,
+        payload: Payload,
     ) -> Result<Option<HttpResponse<BoxBody>>, UnirouteError> {
-        // ----- On Request
-        if let Some(on_request) = &self.on_request {
-            match on_request(request, payload).await? {
-                OnRequest::Request {
-                    request: new_request,
-                    payload: new_payload,
-                } => {
-                    request = new_request;
-                    payload = new_payload;
-                }
+        let routes = Arc::clone(&self.routes);
+        let on_request = self.on_request.clone();
+        let on_response = self.on_response.clone();
 
-                OnRequest::Response(response) => {
-                    return Ok(Some(response));
-                }
-            }
-        }
+        // The terminal continuation owns everything it needs. This allows
+        // middleware futures to own their Next values without borrowing
+        // the Router.
+        let terminal: MiddlewareFunction = Box::new(move |request, payload| {
+            Box::pin(dispatch(routes, on_request, on_response, request, payload))
+        });
 
-        // ----- Endpoint
-        let handler = match self.get_handler(&mut request) {
-            HandlerMatch::Found(handler) => handler,
-            HandlerMatch::NotFound => return Ok(None),
-            HandlerMatch::MethodNotAllowed(methods) => {
-                let allow = methods
-                    .iter()
-                    .map(Method::as_str)
-                    .collect::<Vec<_>>()
-                    .join(", ");
-
-                let value = HeaderValue::from_str(&allow)
-                    .map_err(|err| UnirouteError::Internal(Box::new(err)))?;
-
-                return Ok(Some(
-                    HttpResponse::MethodNotAllowed()
-                        .insert_header(ALLOW, value)
-                        .finish(),
-                ));
-            }
-        };
-
-        let response = handler.call(&request, &mut payload).await?;
-
-        // ----- On Response
-        match &self.on_response {
-            Some(on_response) => Ok(Some(on_response(response, request).await?)),
-            None => Ok(Some(response)),
-        }
-    }
-
-    /// Finds the handler matching the request path and HTTP method.
-    ///
-    /// If the path matches, the captured route parameters are copied into
-    /// the request before returning the handler.
-    ///
-    /// Returns `NotFound` when the path does not match, or
-    /// `MethodNotAllowed` when the path matches but the requested method
-    /// is not registered.
-    fn get_handler(&self, request: &mut HttpRequest) -> HandlerMatch<'_> {
-        let matched = match self.routes.at(request.path()) {
-            Ok(matched) => matched,
-            Err(_) => return HandlerMatch::NotFound,
-        };
-
-        let Some(handler) = matched.value.get(request.method()) else {
-            let mut methods: Vec<_> = matched.value.keys().cloned().collect();
-            methods.sort_unstable();
-
-            return HandlerMatch::MethodNotAllowed(methods);
-        };
-
-        *request.match_info_mut() = matched
-            .params
+        let middlewares = self
+            .middlewares
             .iter()
-            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .map(|middleware| middleware.clone_box())
             .collect();
 
-        HandlerMatch::Found(handler.as_ref())
+        let next = compose(middlewares, terminal);
+
+        let response = next(request, payload).await?;
+
+        Ok(Some(response))
+    }
+
+    // ----- Middleware
+
+    /// Registers middleware that runs before route matching.
+    ///
+    /// Router middleware can modify the request URI or method, return
+    /// a response immediately, or pass the request to the next stage.
+    ///
+    /// The last registered middleware executes first.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use uniroute::{
+    ///     HttpRequest, HttpResponse, Next, Payload, Router,
+    ///     UnirouteError,
+    /// };
+    ///
+    /// async fn logger(
+    ///     request: HttpRequest,
+    ///     payload: Payload,
+    ///     next: Next,
+    /// ) -> Result<HttpResponse, UnirouteError> {
+    ///     println!("Request: {}", request.path());
+    ///     next.call(request, payload).await
+    /// }
+    ///
+    /// let router = Router::new().middleware(logger);
+    /// ```
+    pub fn middleware<F, Fut>(mut self, handler: F) -> Self
+    where
+        F: Fn(HttpRequest, Payload, Next) -> Fut + Clone + Send + Sync + 'static,
+        Fut: Future<Output = Result<HttpResponse, UnirouteError>> + 'static,
+    {
+        self.middlewares.push(erase_middleware(handler));
+        self
     }
 
     // ----- Hooks
@@ -239,7 +249,7 @@ impl Router {
         F: Fn(HttpRequest, Payload) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<OnRequest, UnirouteError>> + 'static,
     {
-        self.on_request = Some(Box::new(move |request, payload| {
+        self.on_request = Some(Arc::new(move |request, payload| {
             Box::pin(handler(request, payload))
         }));
 
@@ -274,7 +284,7 @@ impl Router {
         F: Fn(HttpResponse<BoxBody>, HttpRequest) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<HttpResponse<BoxBody>, UnirouteError>> + 'static,
     {
-        self.on_response = Some(Box::new(move |response, request| {
+        self.on_response = Some(Arc::new(move |response, request| {
             Box::pin(handler(response, request))
         }));
 
@@ -335,7 +345,7 @@ impl Router {
     ///     .extend_endpoints(endpoints)
     ///     .unwrap();
     /// ```
-    pub fn extend_endpoints(mut self, endpoints: Vec<Endpoint>) -> Result<Self, RouteError> {
+    pub fn endpoints(mut self, endpoints: Vec<Endpoint>) -> Result<Self, RouteError> {
         for endpoint in endpoints {
             self.register_endpoint(endpoint)?;
         }
@@ -343,11 +353,23 @@ impl Router {
         Ok(self)
     }
 
-    /// Registers an endpoint's handlers and OpenAPI metadata.
+    /// Registers an endpoint's handlers, middleware, and OpenAPI metadata.
     ///
-    /// Each configured method receives a clone of the endpoint's erased
-    /// handler. OpenAPI metadata is recorded separately for each registered
+    /// Each configured HTTP method receives its own registered route containing
+    /// a clone of the endpoint's handler and middleware chain. This allows
+    /// different methods on the same path to be registered independently.
+    ///
+    /// Endpoint middleware is stored in registration order and is composed
+    /// during request dispatch. The last registered middleware executes first.
+    ///
+    /// OpenAPI metadata is recorded separately for each successfully registered
     /// path and method.
+    ///
+    /// Registration fails if the endpoint does not specify any HTTP methods,
+    /// if a method is already registered for the same path, or if the underlying
+    /// path router rejects the route pattern.
+    ///
+    /// An endpoint without a handler is not registered.
     ///
     /// This method is internal; public registration is performed through
     /// [`endpoint`](Self::endpoint) and [`extend_endpoints`](Self::extend_endpoints).
@@ -355,6 +377,7 @@ impl Router {
         let path = endpoint.path;
         let methods = endpoint.options.methods;
         let open_api = endpoint.open_api;
+        let middlewares = endpoint.middlewares;
 
         if methods.is_empty() {
             return Err(RouteError::NoMethods(path));
@@ -364,8 +387,12 @@ impl Router {
             return Ok(());
         };
 
-        // Check for duplicate methods before mutating the route.
-        if let Ok(matched) = self.routes.at(&path) {
+        // The route table is uniquely owned while routes are registered.
+        let routes = Arc::get_mut(&mut self.routes)
+            .expect("cannot register routes after sharing the router");
+
+        // Check for duplicate methods before mutating the route table.
+        if let Ok(matched) = routes.at(&path) {
             for method in &methods {
                 if matched.value.contains_key(method) {
                     return Err(RouteError::DuplicateMethod {
@@ -375,24 +402,42 @@ impl Router {
                 }
             }
 
-            // Add the new methods to the existing route.
-            let matched = self.routes.at_mut(&path).expect("route was just found");
+            let matched = routes.at_mut(&path).expect("route was just found");
 
             for method in &methods {
-                matched.value.insert(method.clone(), handler.clone_box());
+                matched.value.insert(
+                    method.clone(),
+                    RegisteredRoute {
+                        handler: handler.clone_box(),
+                        middlewares: middlewares
+                            .iter()
+                            .map(|middleware| middleware.clone_box())
+                            .collect(),
+                    },
+                );
             }
         } else {
-            // Register a new route.
             let route_methods = methods
                 .iter()
                 .cloned()
-                .map(|method| (method, handler.clone_box()))
+                .map(|method| {
+                    (
+                        method,
+                        RegisteredRoute {
+                            handler: handler.clone_box(),
+                            middlewares: middlewares
+                                .iter()
+                                .map(|middleware| middleware.clone_box())
+                                .collect(),
+                        },
+                    )
+                })
                 .collect();
 
-            self.routes.insert(path.clone(), route_methods)?;
+            routes.insert(path.clone(), route_methods)?;
         }
 
-        // Record OpenAPI metadata only after successful route registration.
+        // Record OpenAPI metadata only after successful registration.
         if let Some(metadata) = open_api {
             for method in methods {
                 self.openapi_operations
@@ -525,4 +570,109 @@ impl Router {
     pub fn get_app_data<T: Send + Sync + 'static>(&self) -> Option<&T> {
         self.extensions.get::<Arc<T>>().map(Arc::as_ref)
     }
+}
+
+/// Dispatches a request after router-level middleware has completed.
+///
+/// This function owns the route table and hooks required to process the
+/// request, allowing it to be used as the terminal continuation of the
+/// router middleware pipeline.
+///
+/// Request processing follows these steps:
+///
+/// 1. Runs the optional on-request hook.
+/// 2. Returns immediately if the hook produces a response.
+/// 3. Matches the request path against the registered routes.
+/// 4. Returns a `404 Not Found` response if no path matches.
+/// 5. Returns a `405 Method Not Allowed` response, including the `Allow`
+///    header, if the path matches but the HTTP method is not registered.
+/// 6. Populates the request's route parameters.
+/// 7. Composes and executes the endpoint middleware chain.
+/// 8. Invokes the route handler and, after a successful handler response,
+///    runs the optional on-response hook.
+///
+/// Endpoint middleware executes in reverse registration order. The
+/// on-response hook runs before endpoint middleware processes the response
+/// on its way back through the chain.
+///
+/// The returned response is subsequently passed back through router-level
+/// middleware.
+async fn dispatch(
+    routes: Arc<PathRouter<HashMap<Method, RegisteredRoute>>>,
+    on_request: Option<OnRequestHandler>,
+    on_response: Option<OnResponseHandler>,
+    mut request: HttpRequest,
+    mut payload: Payload,
+) -> Result<HttpResponse<BoxBody>, UnirouteError> {
+    // ----- On Request
+    if let Some(on_request) = on_request {
+        match on_request(request, payload).await? {
+            OnRequest::Request {
+                request: new_request,
+                payload: new_payload,
+            } => {
+                request = new_request;
+                payload = new_payload;
+            }
+
+            OnRequest::Response(response) => {
+                return Ok(response);
+            }
+        }
+    }
+
+    // ----- Route Matching
+    let matched = match routes.at(request.path()) {
+        Ok(matched) => matched,
+        Err(_) => {
+            return Ok(HttpResponse::NotFound().finish());
+        }
+    };
+
+    let Some(route) = matched.value.get(request.method()) else {
+        let mut methods: Vec<_> = matched.value.keys().cloned().collect();
+        methods.sort_unstable();
+
+        let allow = methods
+            .iter()
+            .map(Method::as_str)
+            .collect::<Vec<_>>()
+            .join(", ");
+
+        let value =
+            HeaderValue::from_str(&allow).map_err(|err| UnirouteError::Internal(Box::new(err)))?;
+
+        return Ok(HttpResponse::MethodNotAllowed()
+            .insert_header(ALLOW, value)
+            .finish());
+    };
+
+    // Populate route parameters before endpoint middleware executes.
+    *request.match_info_mut() = matched
+        .params
+        .iter()
+        .map(|(key, value)| (key.to_string(), value.to_string()))
+        .collect();
+
+    // Clone the route components so the endpoint pipeline owns them.
+    let (handler, middlewares) = route.clone_parts();
+
+    // ----- Handler
+    let terminal: MiddlewareFunction = Box::new(move |request, mut payload| {
+        Box::pin(async move {
+            let response = handler.call(&request, &mut payload).await?;
+
+            // Preserve the existing on-response hook behavior:
+            // it runs only after a successful handler response.
+            match on_response {
+                Some(on_response) => on_response(response, request).await,
+                None => Ok(response),
+            }
+        })
+    });
+
+    // The last registered endpoint middleware executes first.
+    let next = compose(middlewares, terminal);
+
+    next(request, payload).await
 }

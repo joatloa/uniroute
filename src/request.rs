@@ -55,11 +55,19 @@ impl HttpRequest {
         &self.parts.method
     }
 
+    /// Returns mutable access to the HTTP method.
+    pub fn method_mut(&mut self) -> &mut Method {
+        &mut self.parts.method
+    }
+
     /// Returns the request URI.
-    ///
-    /// The URI contains the request path and, when present, its query string.
     pub fn uri(&self) -> &Uri {
         &self.parts.uri
+    }
+
+    /// Returns mutable access to the request URI.
+    pub fn uri_mut(&mut self) -> &mut Uri {
+        &mut self.parts.uri
     }
 
     /// Returns the HTTP version used by the request.
@@ -67,9 +75,19 @@ impl HttpRequest {
         self.parts.version
     }
 
+    /// Returns mutable access to the HTTP version.
+    pub fn version_mut(&mut self) -> &mut Version {
+        &mut self.parts.version
+    }
+
     /// Returns the request headers.
     pub fn headers(&self) -> &HeaderMap {
         &self.parts.headers
+    }
+
+    /// Returns mutable access to the request headers.
+    pub fn headers_mut(&mut self) -> &mut HeaderMap {
+        &mut self.parts.headers
     }
 
     /// Returns the path component of the request URI.

@@ -1,7 +1,6 @@
 use std::{future::Future, pin::Pin};
 
 use bytes::Bytes;
-use http::Method;
 
 use crate::{
     HttpResponse, ToResponse,
@@ -170,24 +169,4 @@ where
             _args: std::marker::PhantomData,
         })
     }
-}
-
-// -------------------- Router utilities --------------------
-
-/// The result of looking up a route and its HTTP method.
-///
-/// This is used internally by the router to distinguish between a
-/// matching handler, a matching path with an unsupported method,
-/// and a path that does not exist.
-pub(crate) enum HandlerMatch<'a> {
-    /// A handler was found for the requested path and method.
-    Found(&'a dyn ErasedHandler),
-
-    /// The path exists, but the requested method is not registered.
-    ///
-    /// Contains the methods registered for that path.
-    MethodNotAllowed(Vec<Method>),
-
-    /// No route matched the requested path.
-    NotFound,
 }

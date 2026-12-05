@@ -1,5 +1,6 @@
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 
 use crate::HttpResponse;
 use crate::error::UnirouteError;
@@ -44,7 +45,7 @@ pub enum OnRequest {
 ///
 /// The handler must be `Send + Sync` so it can be shared safely.
 pub type OnRequestHandler =
-    Box<dyn Fn(HttpRequest, Payload) -> HookFuture<'static, OnRequest> + Send + Sync>;
+    Arc<dyn Fn(HttpRequest, Payload) -> HookFuture<'static, OnRequest> + Send + Sync>;
 
 // -------------------- On Response --------------------
 
@@ -56,7 +57,7 @@ pub type OnRequestHandler =
 ///
 /// This allows response processing to inspect or modify a response before
 /// it is sent to the client.
-pub type OnResponseHandler = Box<
+pub type OnResponseHandler = Arc<
     dyn Fn(HttpResponse<BoxBody>, HttpRequest) -> HookFuture<'static, HttpResponse<BoxBody>>
         + Send
         + Sync,

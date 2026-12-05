@@ -18,7 +18,7 @@ pub type Payload = Pin<Box<dyn Body<Data = Bytes, Error = UnirouteError>>>;
 /// responses with different concrete body implementations to share a
 /// common type. Body data is represented as [`Bytes`], and body errors
 /// are represented as [`UnirouteError`].
-pub(crate) type BoxBody = Pin<Box<dyn Body<Data = Bytes, Error = UnirouteError>>>;
+pub type BoxBody = Pin<Box<dyn Body<Data = Bytes, Error = UnirouteError>>>;
 
 /// A body that can contain one of two different body types.
 ///

@@ -116,6 +116,14 @@ pub use error::{BoxError, Result, UnirouteError};
 /// Internal helpers for generating OpenAPI operations.
 pub(crate) mod openapi;
 
+// ---------- Middleware
+
+/// Middleware types and request pipeline continuation.
+pub mod middleware;
+
+/// The continuation passed to middleware functions.
+pub use middleware::Next;
+
 // ----- HTTP
 
 /// Common HTTP types used throughout Uniroute.

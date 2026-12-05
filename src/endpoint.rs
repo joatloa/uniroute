@@ -3,10 +3,11 @@ use http::{Method, StatusCode};
 use utoipa::openapi::Schema;
 
 use crate::{
-    ToResponse,
+    HttpRequest, HttpResponse, Next, Payload, ToResponse,
     error::UnirouteError,
     extract::Extract,
     handler::{ErasedHandler, Handler, HandlerAdapter},
+    middleware::{ErasedMiddleware, erase_middleware},
 };
 
 // -------------------- OpenAPI Metadata --------------------
@@ -125,6 +126,7 @@ pub struct EndpointOptions {
 pub struct Endpoint {
     pub(crate) path: String,
     pub(crate) handler: Option<Box<dyn ErasedHandler>>,
+    pub(crate) middlewares: Vec<Box<dyn ErasedMiddleware>>,
     pub(crate) options: EndpointOptions,
     pub(crate) open_api: Option<OpenApiMetadata>,
 }
@@ -147,6 +149,7 @@ impl Endpoint {
             path: path.into(),
             handler: None,
             options: EndpointOptions::default(),
+            middlewares: Vec::new(),
             open_api: None,
         }
     }
@@ -218,6 +221,44 @@ impl Endpoint {
     /// ```
     pub fn methods(mut self, methods: impl IntoIterator<Item = Method>) -> Self {
         self.options.methods = methods.into_iter().collect();
+        self
+    }
+
+    // -------------------- Middleware --------------------
+
+    /// Registers middleware for this endpoint.
+    ///
+    /// Middleware runs after router middleware and route matching, but
+    /// before the endpoint handler.
+    ///
+    /// The last registered middleware executes first.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use uniroute::{
+    ///     Endpoint, HttpRequest, HttpResponse, Next, Payload,
+    ///     UnirouteError,
+    /// };
+    ///
+    /// async fn logger(
+    ///     request: HttpRequest,
+    ///     payload: Payload,
+    ///     next: Next,
+    /// ) -> Result<HttpResponse, UnirouteError> {
+    ///     println!("Request: {}", request.path());
+    ///     next.call(request, payload).await
+    /// }
+    ///
+    /// let endpoint = Endpoint::path("/users")
+    ///     .middleware(logger);
+    /// ```
+    pub fn middleware<F, Fut>(mut self, handler: F) -> Self
+    where
+        F: Fn(HttpRequest, Payload, Next) -> Fut + Clone + Send + Sync + 'static,
+        Fut: Future<Output = Result<HttpResponse, UnirouteError>> + 'static,
+    {
+        self.middlewares.push(erase_middleware(handler));
         self
     }
 
