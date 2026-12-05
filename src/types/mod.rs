@@ -24,4 +24,4 @@ pub use body::{EitherBody, Payload};
 mod hooks;
 
 /// Types used by request and response hooks.
-pub use hooks::{OnRequest, OnRequestHandler, OnResponseHandler};
+pub use hooks::{OnErrorHandler, OnRequest, OnRequestHandler, OnResponseHandler};

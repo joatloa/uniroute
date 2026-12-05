@@ -5,7 +5,11 @@ use std::{
     sync::Arc,
 };
 
-use http::{Method, Uri, Version, header::HeaderMap, request::Parts};
+use http::{
+    Method, Uri, Version,
+    header::{CONTENT_LENGTH, CONTENT_TYPE, HOST, HeaderMap},
+    request::Parts,
+};
 
 use crate::Extensions;
 
@@ -14,15 +18,27 @@ use crate::Extensions;
 /// `HttpRequest` provides access to the request's HTTP metadata, matched
 /// route parameters, request-scoped extensions, and shared application data.
 ///
-/// The request body is managed separately through [`Payload`](crate::types::Payload)
-/// and is made available to extractors during handler execution.
+/// Cloning an `HttpRequest` creates another handle to the same underlying
+/// request state. Changes to route parameters or request extensions are
+/// therefore visible through all clones of the request.
+///
+/// The request's HTTP metadata (method, URI, version, and headers) is
+/// immutable after the request is created. Middleware can inspect this
+/// metadata but cannot modify it through `HttpRequest`.
+///
+/// The request body is managed separately through
+/// [`Payload`](crate::types::Payload) and is made available to extractors
+/// during handler execution.
 ///
 /// # Request data
 ///
 /// - **Request metadata** contains the HTTP method, URI, version, and headers.
+///   This metadata is immutable.
 /// - **Route parameters** contain the values captured when matching the route.
+///   They can be inspected or modified through the route-parameter accessors.
 /// - **Extensions** store request-scoped values that can be shared between
-///   middleware, hooks, and handlers.
+///   middleware, hooks, and handlers. They can be modified through
+///   [`extensions_mut`](Self::extensions_mut).
 /// - **Application data** provides access to values shared across requests.
 ///
 /// Application data is stored behind an `Arc`, allowing handlers to access
@@ -98,12 +114,65 @@ impl HttpRequest {
         self.inner.parts.uri.query().unwrap_or_default()
     }
 
+    /// Returns the host of the request.
+    ///
+    /// The URI authority takes precedence over the Host header.
+    /// Returns `None` when neither is available.
+    pub fn host(&self) -> Option<&str> {
+        self.inner
+            .parts
+            .uri
+            .authority()
+            .map(|authority| authority.host())
+            .or_else(|| {
+                self.inner
+                    .parts
+                    .headers
+                    .get(HOST)
+                    .and_then(|value| value.to_str().ok())
+            })
+    }
+
+    /// Returns the scheme of the request URI, if available.
+    pub fn scheme(&self) -> Option<&str> {
+        self.inner.parts.uri.scheme_str()
+    }
+
+    /// Returns whether the request uses HTTPS.
+    pub fn is_secure(&self) -> bool {
+        self.scheme()
+            .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https"))
+    }
+
+    /// Returns the request Content-Type header, if valid UTF-8.
+    pub fn content_type(&self) -> Option<&str> {
+        self.inner
+            .parts
+            .headers
+            .get(CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+    }
+
+    /// Returns the request Content-Length, if present and valid.
+    pub fn content_length(&self) -> Option<u64> {
+        self.inner
+            .parts
+            .headers
+            .get(CONTENT_LENGTH)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse().ok())
+    }
+
     // ----- Route parameters
 
     /// Returns the parameters captured when matching the request route.
     ///
-    /// Each parameter is stored as a key-value pair, where the key is
-    /// the parameter name and the value is the corresponding path segment.
+    /// Each parameter is stored as a key-value pair, where the key is the
+    /// parameter name and the value is the corresponding path segment.
+    ///
+    /// The returned borrow provides read-only access to the shared route
+    /// parameters. Changes made through [`match_info_mut`](Self::match_info_mut)
+    /// are visible through all clones of this request.
     pub fn match_info(&self) -> Ref<'_, HashMap<String, String>> {
         self.inner.match_info.borrow()
     }
@@ -111,31 +180,52 @@ impl HttpRequest {
     /// Returns mutable access to the parameters captured when matching
     /// the request route.
     ///
-    /// This allows request-processing code to modify the route parameters
-    /// before they are accessed by later processing stages or extractors.
+    /// Changes are shared with all clones of this request and are visible
+    /// to subsequent middleware, hooks, and extractors.
     pub fn match_info_mut(&self) -> RefMut<'_, HashMap<String, String>> {
         self.inner.match_info.borrow_mut()
+    }
+
+    /// Returns a route parameter by name.
+    ///
+    /// Returns `None` when the parameter does not exist.
+    pub fn param(&self, name: &str) -> Option<String> {
+        self.inner.match_info.borrow().get(name).cloned()
     }
 
     // ----- Request extensions
 
     /// Returns the request-scoped extensions.
     ///
-    /// Extensions can be used to store and retrieve typed values associated
-    /// with this request.
+    /// Extensions store typed values associated with this request. They can
+    /// be shared between middleware, hooks, and handlers.
     ///
-    /// Use [`extensions_mut`](Self::extensions_mut) to insert, modify,
-    /// or remove values.
+    /// The returned borrow provides read-only access. Use
+    /// [`extensions_mut`](Self::extensions_mut) to insert, modify, or remove
+    /// values.
+    ///
+    /// Changes to extensions are visible through all clones of this request.
     pub fn extensions(&self) -> Ref<'_, Extensions> {
         self.inner.extensions.borrow()
     }
 
     /// Returns mutable access to the request-scoped extensions.
     ///
-    /// This allows middleware, hooks, and other request-processing code
-    /// to attach values that can later be retrieved from the request.
+    /// Middleware, hooks, and handlers can use this method to attach values
+    /// that later processing stages can retrieve.
+    ///
+    /// Changes are visible through all clones of this request.
     pub fn extensions_mut(&self) -> RefMut<'_, Extensions> {
         self.inner.extensions.borrow_mut()
+    }
+
+    /// Returns a cloned request extension of type `T`, if registered.
+    ///
+    /// Unlike [`extensions`](Self::extensions), this method does not expose
+    /// a borrow of the extension storage. The stored value must implement
+    /// `Clone`.
+    pub fn extension<T: Clone + Send + Sync + 'static>(&self) -> Option<T> {
+        self.inner.extensions.borrow().get::<T>().cloned()
     }
 
     // ----- Application data
@@ -160,5 +250,13 @@ impl HttpRequest {
     /// ```
     pub fn app_data<T: Send + Sync + 'static>(&self) -> Option<Arc<T>> {
         self.inner.app_data.get::<Arc<T>>().cloned()
+    }
+
+    /// Returns a shared application-data value of type `T`.
+    ///
+    /// Panics when no application data of type `T` is registered.
+    pub fn expect_app_data<T: Send + Sync + 'static>(&self) -> Arc<T> {
+        self.app_data::<T>()
+            .expect("application data was not registered")
     }
 }

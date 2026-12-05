@@ -51,7 +51,7 @@ pub mod adapters;
 pub mod extract;
 
 /// Commonly used request extractors.
-pub use extract::{AppData, Extension, JsonBody, PathParams, QueryParams};
+pub use extract::{AppData, Extension, Headers, JsonBody, PathParams, QueryParams};
 
 // ---------- Handlers
 

@@ -12,7 +12,7 @@ use crate::{
     handler::ErasedHandler,
     middleware::{ErasedMiddleware, MiddlewareFunction, compose, erase_middleware},
     openapi::{openapi_method_name, openapi_operation},
-    types::{BoxBody, OnRequest, OnRequestHandler, OnResponseHandler, Payload},
+    types::{BoxBody, OnErrorHandler, OnRequest, OnRequestHandler, OnResponseHandler, Payload},
 };
 
 // -------------------- Route errors --------------------
@@ -30,6 +30,15 @@ pub enum RouteError {
         /// The path of the duplicate method
         path: String,
         /// The method of the duplicate method
+        method: Method,
+    },
+
+    /// An endpoint contains the same HTTP method more than once.
+    #[error("duplicate method {method} in endpoint for path {path}")]
+    DuplicateMethodInEndpoint {
+        /// The path of the endpoint.
+        path: String,
+        /// The duplicated HTTP method.
         method: Method,
     },
 
@@ -69,19 +78,19 @@ impl RegisteredRoute {
 
 // -------------------- Router --------------------
 
-/// Stores registered routes and handles incoming HTTP requests.
-///
 /// Router middleware runs before route matching. Endpoint middleware
 /// runs after a route has been matched and before its handler.
 ///
-/// The last registered middleware at each level executes first.
+/// Middleware at each level executes in registration order: the first
+/// registered middleware runs first. Responses travel back through
+/// the middleware chain in reverse order.
 ///
 /// # Request processing
 ///
-/// 1. Router middleware runs.
+/// 1. Router middleware runs in registration order.
 /// 2. The on-request hook runs.
 /// 3. The router matches the request path and method.
-/// 4. Endpoint middleware runs for a matched route.
+/// 4. Endpoint middleware runs in registration order.
 /// 5. The handler executes.
 /// 6. The on-response hook runs after a successful handler response.
 /// 7. Responses travel back through endpoint and router middleware.
@@ -111,6 +120,7 @@ pub struct Router {
 
     on_request: Option<OnRequestHandler>,
     on_response: Option<OnResponseHandler>,
+    on_error: Option<OnErrorHandler>,
 
     middlewares: Vec<Box<dyn ErasedMiddleware>>,
 }
@@ -176,19 +186,33 @@ impl Router {
 
         let next = compose(middlewares, terminal);
 
-        let response = next(request, payload).await?;
+        let error_request = request.clone();
 
-        Ok(Some(response))
+        match next(request, payload).await {
+            Ok(response) => Ok(Some(response)),
+            Err(error) => match &self.on_error {
+                Some(handler) => {
+                    let response = handler(error, error_request).await;
+                    Ok(Some(response))
+                }
+                None => Err(error),
+            },
+        }
     }
 
     // ----- Middleware
 
     /// Registers middleware that runs before route matching.
     ///
-    /// Router middleware can modify the request URI or method, return
-    /// a response immediately, or pass the request to the next stage.
+    /// Router middleware can inspect the request, access or modify request
+    /// extensions, short-circuit processing by returning a response, or pass
+    /// the request to the next stage.
     ///
-    /// The last registered middleware executes first.
+    /// The request's HTTP metadata is immutable. Middleware cannot rewrite
+    /// the request method or URI through `HttpRequest`.
+    ///
+    /// Router middleware executes in registration order. The first registered
+    /// middleware runs first and wraps the subsequent middleware.
     ///
     /// # Example
     ///
@@ -291,6 +315,60 @@ impl Router {
         self
     }
 
+    /// Registers an asynchronous handler for errors encountered during
+    /// request processing.
+    ///
+    /// The error handler receives the error and the request that was being
+    /// processed. It must return the HTTP response that should be sent
+    /// to the client.
+    ///
+    /// The handler is invoked when an error is propagated from router
+    /// middleware, the on-request hook, endpoint middleware, a route
+    /// handler, or the on-response hook.
+    ///
+    /// If no error handler is registered, errors are returned from
+    /// [`Router::handle`] unchanged.
+    ///
+    /// The error handler returns a response directly rather than a
+    /// `Result`. Errors produced while handling an error are therefore
+    /// not passed back through the error handler.
+    ///
+    /// Registering another error handler replaces the previously
+    /// configured handler.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use uniroute::{HttpRequest, HttpResponse, Router, UnirouteError};
+    /// use http::StatusCode;
+    /// use serde_json::json;
+    ///
+    /// let router = Router::new()
+    ///     .on_error(|error, request: HttpRequest| async move {
+    ///         let status = match error {
+    ///             UnirouteError::Extractor(_) |
+    ///             UnirouteError::Deserialization(_) => StatusCode::BAD_REQUEST,
+    ///             _ => StatusCode::INTERNAL_SERVER_ERROR,
+    ///         };
+    ///
+    ///         HttpResponse::build(status).json(json!({
+    ///             "error": error.to_string(),
+    ///             "path": request.path(),
+    ///         }))
+    ///     });
+    /// ```
+    pub fn on_error<F, Fut>(mut self, handler: F) -> Self
+    where
+        F: Fn(UnirouteError, HttpRequest) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = HttpResponse<BoxBody>> + 'static,
+    {
+        self.on_error = Some(Arc::new(move |error, request| {
+            Box::pin(handler(error, request))
+        }));
+
+        self
+    }
+
     // ----- Endpoint registration
 
     /// Registers an endpoint with the router.
@@ -381,6 +459,18 @@ impl Router {
 
         if methods.is_empty() {
             return Err(RouteError::NoMethods(path));
+        }
+
+        // Validate that the endpoint does not contain duplicate methods.
+        let mut seen_methods = std::collections::HashSet::new();
+
+        for method in &methods {
+            if !seen_methods.insert(method) {
+                return Err(RouteError::DuplicateMethodInEndpoint {
+                    path,
+                    method: method.clone(),
+                });
+            }
         }
 
         let Some(handler) = endpoint.handler else {
@@ -591,9 +681,9 @@ impl Router {
 /// 8. Invokes the route handler and, after a successful handler response,
 ///    runs the optional on-response hook.
 ///
-/// Endpoint middleware executes in reverse registration order. The
-/// on-response hook runs before endpoint middleware processes the response
-/// on its way back through the chain.
+/// Endpoint middleware executes in registration order. The on-response
+/// hook runs before endpoint middleware processes the response on its way
+/// back through the chain.
 ///
 /// The returned response is subsequently passed back through router-level
 /// middleware.
@@ -671,7 +761,7 @@ async fn dispatch(
         })
     });
 
-    // The last registered endpoint middleware executes first.
+    // The first registered endpoint middleware executes first.
     let next = compose(middlewares, terminal);
 
     next(request, payload).await

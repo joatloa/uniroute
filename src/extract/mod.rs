@@ -1,11 +1,13 @@
 mod app_data;
 mod extension;
+mod headers;
 mod json_body;
 mod path_params;
 mod query_params;
 
 pub use app_data::AppData;
 pub use extension::Extension;
+pub use headers::Headers;
 pub use json_body::JsonBody;
 pub use path_params::PathParams;
 pub use query_params::QueryParams;
@@ -25,9 +27,13 @@ use crate::{UnirouteError, request::HttpRequest, types::Payload};
 
 /// Extracts typed values from an HTTP request.
 ///
-/// Extractors are used as handler arguments. Each extractor receives a reference
-/// to the request and mutable access to the request payload, and returns a
-/// future resolving to the extracted value.
+/// Extractors are used as handler arguments. Each extractor receives a
+/// reference to the request and mutable access to the request payload,
+/// and returns a future resolving to the extracted value.
+///
+/// The payload is mutable because some extractors, such as [`JsonBody`],
+/// consume the request body. Extractors that only access request metadata
+/// do not need to consume it.
 ///
 /// Implement this trait to create custom extractors.
 ///
@@ -77,11 +83,13 @@ use crate::{UnirouteError, request::HttpRequest, types::Payload};
 ///
 /// - [`AppData`] - application-wide shared data.
 /// - [`Extension`] - request-specific extension data.
+/// - [`Headers`] - HTTP request headers.
 /// - [`JsonBody`] - JSON request bodies.
 /// - [`PathParams`] - route path parameters.
 /// - [`QueryParams`] - URL query parameters.
 /// - [`Method`] - HTTP request method.
 /// - [`http::Uri`] - request URI.
+/// - [`HttpRequest`] - the incoming HTTP request.
 /// - `()` - no arguments.
 ///
 /// Standard [`Option`] and [`Result`] wrappers are also supported.

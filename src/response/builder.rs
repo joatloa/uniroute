@@ -219,116 +219,159 @@ impl HttpResponseBuilder {
 }
 
 // -------------------- Status shortcuts --------------------
+macro_rules! status_shortcuts {
+    (
+        $(
+            $(#[$docs:meta])*
+            ($method:ident, $status:ident);
+        )+
+    ) => {
+        impl HttpResponse {
+            $(
+                $(#[$docs])*
+                #[allow(non_snake_case)]
+                #[inline]
+                pub fn $method() -> HttpResponseBuilder {
+                    HttpResponseBuilder::new(StatusCode::$status)
+                }
+            )+
 
-impl HttpResponse {
+            /// Creates a builder with an arbitrary status.
+            #[inline]
+            pub fn build(status: StatusCode) -> HttpResponseBuilder {
+                HttpResponseBuilder::new(status)
+            }
+        }
+    };
+}
+
+status_shortcuts! {
+    /// Creates a builder with status `100 Continue`.
+    (Continue, CONTINUE);
+    /// Creates a builder with status `101 Switching Protocols`.
+    (SwitchingProtocols, SWITCHING_PROTOCOLS);
+    /// Creates a builder with status `102 Processing`.
+    (Processing, PROCESSING);
+    /// Creates a builder with status `103 Early Hints`.
+    (EarlyHints, EARLY_HINTS);
+
     /// Creates a builder with status `200 OK`.
-    #[allow(non_snake_case)]
-    #[inline]
-    pub fn Ok() -> HttpResponseBuilder {
-        HttpResponseBuilder::new(StatusCode::OK)
-    }
-
+    (Ok, OK);
     /// Creates a builder with status `201 Created`.
-    #[allow(non_snake_case)]
-    #[inline]
-    pub fn Created() -> HttpResponseBuilder {
-        HttpResponseBuilder::new(StatusCode::CREATED)
-    }
-
+    (Created, CREATED);
     /// Creates a builder with status `202 Accepted`.
-    #[allow(non_snake_case)]
-    #[inline]
-    pub fn Accepted() -> HttpResponseBuilder {
-        HttpResponseBuilder::new(StatusCode::ACCEPTED)
-    }
-
+    (Accepted, ACCEPTED);
+    /// Creates a builder with status `203 Non-Authoritative Information`.
+    (NonAuthoritativeInformation, NON_AUTHORITATIVE_INFORMATION);
     /// Creates a builder with status `204 No Content`.
-    #[allow(non_snake_case)]
-    #[inline]
-    pub fn NoContent() -> HttpResponseBuilder {
-        HttpResponseBuilder::new(StatusCode::NO_CONTENT)
-    }
+    (NoContent, NO_CONTENT);
+    /// Creates a builder with status `205 Reset Content`.
+    (ResetContent, RESET_CONTENT);
+    /// Creates a builder with status `206 Partial Content`.
+    (PartialContent, PARTIAL_CONTENT);
+    /// Creates a builder with status `207 Multi-Status`.
+    (MultiStatus, MULTI_STATUS);
+    /// Creates a builder with status `208 Already Reported`.
+    (AlreadyReported, ALREADY_REPORTED);
+    /// Creates a builder with status `226 IM Used`.
+    (ImUsed, IM_USED);
+
+    /// Creates a builder with status `300 Multiple Choices`.
+    (MultipleChoices, MULTIPLE_CHOICES);
+    /// Creates a builder with status `301 Moved Permanently`.
+    (MovedPermanently, MOVED_PERMANENTLY);
+    /// Creates a builder with status `302 Found`.
+    (Found, FOUND);
+    /// Creates a builder with status `303 See Other`.
+    (SeeOther, SEE_OTHER);
+    /// Creates a builder with status `304 Not Modified`.
+    (NotModified, NOT_MODIFIED);
+    /// Creates a builder with status `305 Use Proxy`.
+    (UseProxy, USE_PROXY);
+    /// Creates a builder with status `307 Temporary Redirect`.
+    (TemporaryRedirect, TEMPORARY_REDIRECT);
+    /// Creates a builder with status `308 Permanent Redirect`.
+    (PermanentRedirect, PERMANENT_REDIRECT);
 
     /// Creates a builder with status `400 Bad Request`.
-    #[allow(non_snake_case)]
-    #[inline]
-    pub fn BadRequest() -> HttpResponseBuilder {
-        HttpResponseBuilder::new(StatusCode::BAD_REQUEST)
-    }
-
+    (BadRequest, BAD_REQUEST);
     /// Creates a builder with status `401 Unauthorized`.
-    #[allow(non_snake_case)]
-    #[inline]
-    pub fn Unauthorized() -> HttpResponseBuilder {
-        HttpResponseBuilder::new(StatusCode::UNAUTHORIZED)
-    }
-
+    (Unauthorized, UNAUTHORIZED);
+    /// Creates a builder with status `402 Payment Required`.
+    (PaymentRequired, PAYMENT_REQUIRED);
     /// Creates a builder with status `403 Forbidden`.
-    #[allow(non_snake_case)]
-    #[inline]
-    pub fn Forbidden() -> HttpResponseBuilder {
-        HttpResponseBuilder::new(StatusCode::FORBIDDEN)
-    }
-
+    (Forbidden, FORBIDDEN);
     /// Creates a builder with status `404 Not Found`.
-    #[allow(non_snake_case)]
-    #[inline]
-    pub fn NotFound() -> HttpResponseBuilder {
-        HttpResponseBuilder::new(StatusCode::NOT_FOUND)
-    }
-
+    (NotFound, NOT_FOUND);
     /// Creates a builder with status `405 Method Not Allowed`.
-    #[allow(non_snake_case)]
-    #[inline]
-    pub fn MethodNotAllowed() -> HttpResponseBuilder {
-        HttpResponseBuilder::new(StatusCode::METHOD_NOT_ALLOWED)
-    }
-
+    (MethodNotAllowed, METHOD_NOT_ALLOWED);
+    /// Creates a builder with status `406 Not Acceptable`.
+    (NotAcceptable, NOT_ACCEPTABLE);
+    /// Creates a builder with status `407 Proxy Authentication Required`.
+    (ProxyAuthenticationRequired, PROXY_AUTHENTICATION_REQUIRED);
+    /// Creates a builder with status `408 Request Timeout`.
+    (RequestTimeout, REQUEST_TIMEOUT);
     /// Creates a builder with status `409 Conflict`.
-    #[allow(non_snake_case)]
-    #[inline]
-    pub fn Conflict() -> HttpResponseBuilder {
-        HttpResponseBuilder::new(StatusCode::CONFLICT)
-    }
-
+    (Conflict, CONFLICT);
+    /// Creates a builder with status `410 Gone`.
+    (Gone, GONE);
+    /// Creates a builder with status `411 Length Required`.
+    (LengthRequired, LENGTH_REQUIRED);
+    /// Creates a builder with status `412 Precondition Failed`.
+    (PreconditionFailed, PRECONDITION_FAILED);
+    /// Creates a builder with status `413 Payload Too Large`.
+    (PayloadTooLarge, PAYLOAD_TOO_LARGE);
+    /// Creates a builder with status `414 URI Too Long`.
+    (UriTooLong, URI_TOO_LONG);
+    /// Creates a builder with status `415 Unsupported Media Type`.
+    (UnsupportedMediaType, UNSUPPORTED_MEDIA_TYPE);
+    /// Creates a builder with status `416 Range Not Satisfiable`.
+    (RangeNotSatisfiable, RANGE_NOT_SATISFIABLE);
+    /// Creates a builder with status `417 Expectation Failed`.
+    (ExpectationFailed, EXPECTATION_FAILED);
+    /// Creates a builder with status `418 I'm a teapot`.
+    (ImATeapot, IM_A_TEAPOT);
+    /// Creates a builder with status `421 Misdirected Request`.
+    (MisdirectedRequest, MISDIRECTED_REQUEST);
     /// Creates a builder with status `422 Unprocessable Entity`.
-    #[allow(non_snake_case)]
-    #[inline]
-    pub fn UnprocessableEntity() -> HttpResponseBuilder {
-        HttpResponseBuilder::new(StatusCode::UNPROCESSABLE_ENTITY)
-    }
+    (UnprocessableEntity, UNPROCESSABLE_ENTITY);
+    /// Creates a builder with status `423 Locked`.
+    (Locked, LOCKED);
+    /// Creates a builder with status `424 Failed Dependency`.
+    (FailedDependency, FAILED_DEPENDENCY);
+    /// Creates a builder with status `425 Too Early`.
+    (TooEarly, TOO_EARLY);
+    /// Creates a builder with status `426 Upgrade Required`.
+    (UpgradeRequired, UPGRADE_REQUIRED);
+    /// Creates a builder with status `428 Precondition Required`.
+    (PreconditionRequired, PRECONDITION_REQUIRED);
+    /// Creates a builder with status `429 Too Many Requests`.
+    (TooManyRequests, TOO_MANY_REQUESTS);
+    /// Creates a builder with status `431 Request Header Fields Too Large`.
+    (RequestHeaderFieldsTooLarge, REQUEST_HEADER_FIELDS_TOO_LARGE);
+    /// Creates a builder with status `451 Unavailable For Legal Reasons`.
+    (UnavailableForLegalReasons, UNAVAILABLE_FOR_LEGAL_REASONS);
 
     /// Creates a builder with status `500 Internal Server Error`.
-    #[allow(non_snake_case)]
-    #[inline]
-    pub fn InternalServerError() -> HttpResponseBuilder {
-        HttpResponseBuilder::new(StatusCode::INTERNAL_SERVER_ERROR)
-    }
-
+    (InternalServerError, INTERNAL_SERVER_ERROR);
     /// Creates a builder with status `501 Not Implemented`.
-    #[allow(non_snake_case)]
-    #[inline]
-    pub fn NotImplemented() -> HttpResponseBuilder {
-        HttpResponseBuilder::new(StatusCode::NOT_IMPLEMENTED)
-    }
-
+    (NotImplemented, NOT_IMPLEMENTED);
     /// Creates a builder with status `502 Bad Gateway`.
-    #[allow(non_snake_case)]
-    #[inline]
-    pub fn BadGateway() -> HttpResponseBuilder {
-        HttpResponseBuilder::new(StatusCode::BAD_GATEWAY)
-    }
-
+    (BadGateway, BAD_GATEWAY);
     /// Creates a builder with status `503 Service Unavailable`.
-    #[allow(non_snake_case)]
-    #[inline]
-    pub fn ServiceUnavailable() -> HttpResponseBuilder {
-        HttpResponseBuilder::new(StatusCode::SERVICE_UNAVAILABLE)
-    }
-
-    /// Creates a builder with an arbitrary status.
-    #[inline]
-    pub fn build(status: StatusCode) -> HttpResponseBuilder {
-        HttpResponseBuilder::new(status)
-    }
+    (ServiceUnavailable, SERVICE_UNAVAILABLE);
+    /// Creates a builder with status `504 Gateway Timeout`.
+    (GatewayTimeout, GATEWAY_TIMEOUT);
+    /// Creates a builder with status `505 HTTP Version Not Supported`.
+    (HttpVersionNotSupported, HTTP_VERSION_NOT_SUPPORTED);
+    /// Creates a builder with status `506 Variant Also Negotiates`.
+    (VariantAlsoNegotiates, VARIANT_ALSO_NEGOTIATES);
+    /// Creates a builder with status `507 Insufficient Storage`.
+    (InsufficientStorage, INSUFFICIENT_STORAGE);
+    /// Creates a builder with status `508 Loop Detected`.
+    (LoopDetected, LOOP_DETECTED);
+    /// Creates a builder with status `510 Not Extended`.
+    (NotExtended, NOT_EXTENDED);
+    /// Creates a builder with status `511 Network Authentication Required`.
+    (NetworkAuthenticationRequired, NETWORK_AUTHENTICATION_REQUIRED);
 }

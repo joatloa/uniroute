@@ -62,3 +62,21 @@ pub type OnResponseHandler = Arc<
         + Send
         + Sync,
 >;
+
+// -------------------- On Error --------------------
+
+/// An asynchronous handler for errors encountered during request processing.
+///
+/// The handler receives the error and the request that was being processed.
+/// It returns the HTTP response that should be sent to the client.
+///
+/// This handler can be used to centralize error responses, such as converting
+/// extraction or validation errors into client-friendly responses.
+///
+/// The returned response is not passed through the error handler again.
+pub type OnErrorHandler = Arc<dyn Fn(UnirouteError, HttpRequest) -> ErrorFuture + Send + Sync>;
+
+/// The future returned by an error handler.
+///
+/// Resolves to the HTTP response that should be sent to the client.
+pub type ErrorFuture = Pin<Box<dyn Future<Output = HttpResponse<BoxBody>>>>;
