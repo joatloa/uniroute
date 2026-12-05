@@ -1,6 +1,6 @@
 use bytes::Bytes;
 use http::{Method, StatusCode};
-use utoipa::openapi::Schema;
+use utoipa::openapi::{ExternalDocs, Schema, SecurityRequirement, Server, path::Parameter};
 
 use crate::{
     HttpRequest, HttpResponse, Next, Payload, ToResponse,
@@ -65,8 +65,9 @@ pub struct Content {
 /// OpenAPI documentation metadata for an endpoint.
 ///
 /// This structure describes an API operation independently of its
-/// request handler. It can provide operation information, tags,
-/// request body documentation, and response definitions.
+/// request handler. It provides operation information, parameters,
+/// request body documentation, response definitions, and security
+/// requirements.
 #[derive(Clone, Default)]
 pub struct OpenApiMetadata {
     /// An optional unique identifier for the operation.
@@ -84,11 +85,31 @@ pub struct OpenApiMetadata {
     /// Whether the operation is deprecated.
     pub deprecated: bool,
 
+    /// Parameters accepted by the operation.
+    ///
+    /// Supports path, query, header, and cookie parameters.
+    pub parameters: Vec<Parameter>,
+
     /// Optional request body documentation.
     pub request_body: Option<RequestBody>,
 
     /// The documented responses for the operation.
     pub responses: Vec<Response>,
+
+    /// Security requirements for this operation.
+    ///
+    /// When `None`, the operation inherits document-level security.
+    /// An empty list explicitly removes security requirements for this
+    /// operation.
+    pub security: Option<Vec<SecurityRequirement>>,
+
+    /// Servers applicable to this operation.
+    ///
+    /// When omitted, the document-level servers are used.
+    pub servers: Option<Vec<Server>>,
+
+    /// Additional documentation for this operation.
+    pub external_docs: Option<ExternalDocs>,
 }
 
 // -------------------- Options --------------------

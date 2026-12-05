@@ -1,7 +1,98 @@
-use http::Method;
+use std::collections::HashSet;
+
 use serde_json::{Map, Value, json};
+use thiserror::Error;
+use utoipa::openapi::{
+    Components, ExternalDocs, OpenApiVersion, Server, Tag, path::ParameterIn,
+    security::SecurityRequirement,
+};
 
 use crate::endpoint::{Content, OpenApiMetadata, Response};
+
+// -------------------- Configuration --------------------
+
+/// Document-level configuration for generated OpenAPI documents.
+///
+/// Operation-specific metadata belongs in [`OpenApiMetadata`]. This
+/// configuration describes the document as a whole.
+///
+/// All fields are optional so the default configuration produces a document
+/// containing only its generated paths and API information.
+#[derive(Clone, Default)]
+pub struct OpenApiConfig {
+    /// The OpenAPI specification version to generate.
+    ///
+    /// When omitted, the version selected by `utoipa` is used.
+    pub version: Option<OpenApiVersion>,
+
+    /// Servers that expose this API.
+    pub servers: Option<Vec<Server>>,
+
+    /// Reusable schemas, parameters, responses, and security schemes.
+    pub components: Option<Components>,
+
+    /// Security requirements applied to all operations unless overridden.
+    pub security: Option<Vec<SecurityRequirement>>,
+
+    /// Global tags available to operations.
+    pub tags: Option<Vec<Tag>>,
+
+    /// Additional documentation for the API.
+    pub external_docs: Option<ExternalDocs>,
+
+    /// The default JSON Schema dialect used by schemas in this document.
+    pub json_schema_dialect: Option<String>,
+
+    /// URI identifying this OpenAPI document.
+    pub self_uri: Option<String>,
+}
+
+// -------------------- Errors --------------------
+
+/// An error encountered while generating an OpenAPI document.
+#[derive(Debug, Error)]
+pub enum OpenApiError {
+    /// An OpenAPI metadata value could not be serialized.
+    #[error("failed to serialize OpenAPI metadata: {0}")]
+    Serialization(#[from] serde_json::Error),
+
+    /// Two operations use the same operation ID.
+    #[error("duplicate OpenAPI operation ID `{0}`")]
+    DuplicateOperationId(String),
+
+    /// An operation declares the same parameter more than once.
+    #[error("duplicate parameter `{name}` in `{location}` for path `{path}`")]
+    DuplicateParameter {
+        /// The route path containing the duplicate parameter.
+        path: String,
+
+        /// The parameter name.
+        name: String,
+
+        /// The parameter location.
+        location: String,
+    },
+
+    /// A path template parameter has no corresponding OpenAPI parameter.
+    #[error("path parameter `{parameter}` in `{path}` is not documented")]
+    MissingPathParameter {
+        /// The route path containing the undocumented parameter.
+        path: String,
+
+        /// The missing parameter name.
+        parameter: String,
+    },
+
+    /// An operation documents the same response status more than once.
+    #[error("duplicate response status `{status}` for path `{path}`")]
+    DuplicateResponseStatus {
+        /// The route path containing the duplicate response.
+        path: String,
+
+        /// The duplicated HTTP status code.
+        status: u16,
+    },
+}
 
 // -------------------- HTTP Methods --------------------
 
@@ -10,8 +101,8 @@ use crate::endpoint::{Content, OpenApiMetadata, Response};
 /// OpenAPI uses lowercase method names as keys under a path item, such as
 /// `get`, `post`, or `delete`.
 ///
-/// Returns `None` for methods that are not explicitly supported here.
-pub(crate) fn openapi_method_name(method: &Method) -> Option<&'static str> {
+/// Returns `None` for methods that are not supported as OpenAPI operations.
+pub(crate) fn openapi_method_name(method: &http::Method) -> Option<&'static str> {
     match method.as_str() {
         "GET" => Some("get"),
         "POST" => Some("post"),
@@ -25,20 +116,97 @@ pub(crate) fn openapi_method_name(method: &Method) -> Option<&'static str> {
     }
 }
 
+// -------------------- Validation --------------------
+
+/// Validates the OpenAPI metadata associated with a registered operation.
+pub(crate) fn validate_operation(
+    path: &str,
+    metadata: &OpenApiMetadata,
+    operation_ids: &mut HashSet<String>,
+) -> Result<(), OpenApiError> {
+    if let Some(operation_id) = &metadata.operation_id {
+        if !operation_ids.insert(operation_id.clone()) {
+            return Err(OpenApiError::DuplicateOperationId(operation_id.clone()));
+        }
+    }
+
+    let mut parameters = HashSet::new();
+
+    for parameter in &metadata.parameters {
+        let location = match parameter.parameter_in {
+            ParameterIn::Query => "query",
+            ParameterIn::Header => "header",
+            ParameterIn::Path => "path",
+            ParameterIn::Cookie => "cookie",
+            ParameterIn::QueryString => "query",
+        }
+        .to_string();
+
+        if !parameters.insert((location.clone(), parameter.name.clone())) {
+            return Err(OpenApiError::DuplicateParameter {
+                path: path.to_string(),
+                name: parameter.name.clone(),
+                location,
+            });
+        }
+    }
+
+    let documented_path_parameters: HashSet<&str> = metadata
+        .parameters
+        .iter()
+        .filter(|parameter| parameter.parameter_in == ParameterIn::Path)
+        .map(|parameter| parameter.name.as_str())
+        .collect();
+
+    for parameter in path_parameters(path) {
+        if !documented_path_parameters.contains(parameter) {
+            return Err(OpenApiError::MissingPathParameter {
+                path: path.to_string(),
+                parameter: parameter.to_string(),
+            });
+        }
+    }
+
+    let mut response_statuses = HashSet::new();
+
+    for response in &metadata.responses {
+        let status = response.status.as_u16();
+
+        if !response_statuses.insert(status) {
+            return Err(OpenApiError::DuplicateResponseStatus {
+                path: path.to_string(),
+                status,
+            });
+        }
+    }
+
+    Ok(())
+}
+
+/// Extracts parameter names from a route path containing `{parameter}`
+/// placeholders.
+fn path_parameters(path: &str) -> Vec<&str> {
+    let mut parameters = Vec::new();
+    let mut remaining = path;
+
+    while let Some(start) = remaining.find('{') {
+        let after_start = &remaining[start + 1..];
+
+        let Some(end) = after_start.find('}') else {
+            break;
+        };
+
+        parameters.push(&after_start[..end]);
+        remaining = &after_start[end + 1..];
+    }
+
+    parameters
+}
+
 // -------------------- Operation --------------------
 
 /// Builds an OpenAPI operation object from endpoint metadata.
-///
-/// The resulting JSON object can contain the operation ID, summary,
-/// description, tags, deprecation status, request body, and responses.
-///
-/// If no responses are provided, a default `200` response with the
-/// description `Success` is added to satisfy the OpenAPI requirement
-/// that every operation defines at least one response.
-///
-/// Returns a serialization error if any metadata cannot be converted
-/// into a JSON value.
-pub(crate) fn openapi_operation(metadata: &OpenApiMetadata) -> Result<Value, serde_json::Error> {
+pub(crate) fn openapi_operation(metadata: &OpenApiMetadata) -> Result<Value, OpenApiError> {
     let mut operation = Map::new();
 
     if let Some(operation_id) = &metadata.operation_id {
@@ -59,7 +227,17 @@ pub(crate) fn openapi_operation(metadata: &OpenApiMetadata) -> Result<Value, ser
 
     operation.insert("deprecated".into(), json!(metadata.deprecated));
 
+    // ----- Parameters
+
+    if !metadata.parameters.is_empty() {
+        operation.insert(
+            "parameters".into(),
+            serde_json::to_value(&metadata.parameters)?,
+        );
+    }
+
     // ----- Request Body
+
     if let Some(request_body) = &metadata.request_body {
         let mut body = Map::new();
 
@@ -74,6 +252,7 @@ pub(crate) fn openapi_operation(metadata: &OpenApiMetadata) -> Result<Value, ser
     }
 
     // ----- Responses
+
     let mut responses = Map::new();
 
     for response in &metadata.responses {
@@ -83,7 +262,7 @@ pub(crate) fn openapi_operation(metadata: &OpenApiMetadata) -> Result<Value, ser
         );
     }
 
-    // OpenAPI requires every operation to define responses.
+    // OpenAPI requires every operation to define at least one response.
     if responses.is_empty() {
         responses.insert(
             "200".into(),
@@ -95,19 +274,31 @@ pub(crate) fn openapi_operation(metadata: &OpenApiMetadata) -> Result<Value, ser
 
     operation.insert("responses".into(), Value::Object(responses));
 
+    // ----- Security
+
+    if let Some(security) = &metadata.security {
+        operation.insert("security".into(), serde_json::to_value(security)?);
+    }
+
+    // ----- Servers
+
+    if let Some(servers) = &metadata.servers {
+        operation.insert("servers".into(), serde_json::to_value(servers)?);
+    }
+
+    // ----- External Documentation
+
+    if let Some(external_docs) = &metadata.external_docs {
+        operation.insert("externalDocs".into(), serde_json::to_value(external_docs)?);
+    }
+
     Ok(Value::Object(operation))
 }
 
 // -------------------- Response --------------------
 
 /// Builds an OpenAPI response object from response metadata.
-///
-/// The resulting object contains the response description and, when
-/// content is defined, its media types and associated schemas.
-///
-/// Returns a serialization error if a content schema cannot be converted
-/// into a JSON value.
-pub(crate) fn openapi_response(response: &Response) -> Result<Value, serde_json::Error> {
+pub(crate) fn openapi_response(response: &Response) -> Result<Value, OpenApiError> {
     let mut value = Map::new();
 
     value.insert("description".into(), json!(response.description));
@@ -122,16 +313,7 @@ pub(crate) fn openapi_response(response: &Response) -> Result<Value, serde_json:
 // -------------------- Content --------------------
 
 /// Builds an OpenAPI content object from a list of content definitions.
-///
-/// Each entry is keyed by its media type, such as `application/json`,
-/// and contains a schema when one is provided.
-///
-/// Content entries without a schema are still included with an empty
-/// media-type object.
-///
-/// Returns a serialization error if a schema cannot be converted
-/// into a JSON value.
-pub(crate) fn openapi_content(content: &[Content]) -> Result<Value, serde_json::Error> {
+pub(crate) fn openapi_content(content: &[Content]) -> Result<Value, OpenApiError> {
     let mut contents = Map::new();
 
     for item in content {

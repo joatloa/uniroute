@@ -111,10 +111,24 @@ pub mod error;
 /// Common error types and aliases.
 pub use error::{BoxError, Result, UnirouteError};
 
-// ---------- Openapi
+// ---------- OpenAPI
 
-/// Internal helpers for generating OpenAPI operations.
-pub(crate) mod openapi;
+/// OpenAPI document configuration, validation, and generation errors.
+pub mod openapi;
+
+/// OpenAPI document configuration and generation errors.
+pub use openapi::{OpenApiConfig, OpenApiError};
+
+/// OpenAPI types provided by `utoipa`.
+pub use utoipa::openapi as utoipa_openapi;
+
+/// Commonly used OpenAPI types.
+pub use utoipa::openapi::{
+    Components, ExternalDocs, OpenApi as OpenApiDocument, OpenApiVersion, Required, Schema, Server,
+    Tag,
+    path::{Parameter as OpenApiParameter, ParameterIn},
+    security::{SecurityRequirement, SecurityScheme},
+};
 
 // ---------- Middleware
 
