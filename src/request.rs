@@ -1,4 +1,9 @@
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    cell::{Ref, RefCell, RefMut},
+    collections::HashMap,
+    rc::Rc,
+    sync::Arc,
+};
 
 use http::{Method, Uri, Version, header::HeaderMap, request::Parts};
 
@@ -22,11 +27,17 @@ use crate::Extensions;
 ///
 /// Application data is stored behind an `Arc`, allowing handlers to access
 /// shared state without taking ownership of the underlying value.
+#[derive(Debug, Clone)]
 pub struct HttpRequest {
+    inner: Rc<HttpRequestInner>,
+}
+
+#[derive(Debug)]
+struct HttpRequestInner {
     parts: Parts,
-    extensions: Extensions,
+    extensions: RefCell<Extensions>,
     app_data: Arc<Extensions>,
-    match_info: HashMap<String, String>,
+    match_info: RefCell<HashMap<String, String>>,
 }
 
 impl HttpRequest {
@@ -41,60 +52,42 @@ impl HttpRequest {
         match_info: HashMap<String, String>,
     ) -> Self {
         Self {
-            parts,
-            extensions: Extensions::default(),
-            app_data,
-            match_info,
+            inner: Rc::new(HttpRequestInner {
+                parts,
+                extensions: RefCell::new(Extensions::default()),
+                app_data,
+                match_info: RefCell::new(match_info),
+            }),
         }
     }
 
-    // ----- Request metadata -----
+    // ----- Request metadata
 
     /// Returns the HTTP method of the request.
     pub fn method(&self) -> &Method {
-        &self.parts.method
-    }
-
-    /// Returns mutable access to the HTTP method.
-    pub fn method_mut(&mut self) -> &mut Method {
-        &mut self.parts.method
+        &self.inner.parts.method
     }
 
     /// Returns the request URI.
     pub fn uri(&self) -> &Uri {
-        &self.parts.uri
-    }
-
-    /// Returns mutable access to the request URI.
-    pub fn uri_mut(&mut self) -> &mut Uri {
-        &mut self.parts.uri
+        &self.inner.parts.uri
     }
 
     /// Returns the HTTP version used by the request.
     pub fn version(&self) -> Version {
-        self.parts.version
-    }
-
-    /// Returns mutable access to the HTTP version.
-    pub fn version_mut(&mut self) -> &mut Version {
-        &mut self.parts.version
+        self.inner.parts.version
     }
 
     /// Returns the request headers.
     pub fn headers(&self) -> &HeaderMap {
-        &self.parts.headers
-    }
-
-    /// Returns mutable access to the request headers.
-    pub fn headers_mut(&mut self) -> &mut HeaderMap {
-        &mut self.parts.headers
+        &self.inner.parts.headers
     }
 
     /// Returns the path component of the request URI.
     ///
     /// The returned path does not include the query string.
     pub fn path(&self) -> &str {
-        self.uri().path()
+        self.inner.parts.uri.path()
     }
 
     /// Returns the query string of the request URI.
@@ -102,17 +95,17 @@ impl HttpRequest {
     /// The returned string does not include the leading `?`.
     /// Returns an empty string when the URI has no query string.
     pub fn query_string(&self) -> &str {
-        self.uri().query().unwrap_or_default()
+        self.inner.parts.uri.query().unwrap_or_default()
     }
 
-    // ----- Route parameters -----
+    // ----- Route parameters
 
     /// Returns the parameters captured when matching the request route.
     ///
     /// Each parameter is stored as a key-value pair, where the key is
     /// the parameter name and the value is the corresponding path segment.
-    pub fn match_info(&self) -> &HashMap<String, String> {
-        &self.match_info
+    pub fn match_info(&self) -> Ref<'_, HashMap<String, String>> {
+        self.inner.match_info.borrow()
     }
 
     /// Returns mutable access to the parameters captured when matching
@@ -120,11 +113,11 @@ impl HttpRequest {
     ///
     /// This allows request-processing code to modify the route parameters
     /// before they are accessed by later processing stages or extractors.
-    pub fn match_info_mut(&mut self) -> &mut HashMap<String, String> {
-        &mut self.match_info
+    pub fn match_info_mut(&self) -> RefMut<'_, HashMap<String, String>> {
+        self.inner.match_info.borrow_mut()
     }
 
-    // ----- Request extensions -----
+    // ----- Request extensions
 
     /// Returns the request-scoped extensions.
     ///
@@ -133,19 +126,19 @@ impl HttpRequest {
     ///
     /// Use [`extensions_mut`](Self::extensions_mut) to insert, modify,
     /// or remove values.
-    pub fn extensions(&self) -> &Extensions {
-        &self.extensions
+    pub fn extensions(&self) -> Ref<'_, Extensions> {
+        self.inner.extensions.borrow()
     }
 
     /// Returns mutable access to the request-scoped extensions.
     ///
     /// This allows middleware, hooks, and other request-processing code
     /// to attach values that can later be retrieved from the request.
-    pub fn extensions_mut(&mut self) -> &mut Extensions {
-        &mut self.extensions
+    pub fn extensions_mut(&self) -> RefMut<'_, Extensions> {
+        self.inner.extensions.borrow_mut()
     }
 
-    // ----- Application data -----
+    // ----- Application data
 
     /// Returns a shared application-data value of type `T`, if registered.
     ///
@@ -166,6 +159,6 @@ impl HttpRequest {
     /// let shared_value: Arc<String> = Arc::new("shared state".into());
     /// ```
     pub fn app_data<T: Send + Sync + 'static>(&self) -> Option<Arc<T>> {
-        self.app_data.get::<Arc<T>>().cloned()
+        self.inner.app_data.get::<Arc<T>>().cloned()
     }
 }

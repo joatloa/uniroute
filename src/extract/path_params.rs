@@ -66,7 +66,7 @@ where
     fn extract(req: &HttpRequest, _: &mut Payload) -> Self::Future {
         let params = req.match_info();
 
-        let result = serde_urlencoded::to_string(params)
+        let result = serde_urlencoded::to_string(&*params)
             .map_err(|err| UnirouteError::Extractor(Box::new(err)))
             .and_then(|query| {
                 serde_urlencoded::from_str::<T>(&query)

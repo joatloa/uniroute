@@ -197,6 +197,18 @@ where
     }
 }
 
+// ----- HttpRequest
+
+/// Extracts the HTTP request.
+impl Extract for HttpRequest {
+    type Error = Infallible;
+    type Future = Ready<Result<Self, Self::Error>>;
+
+    fn extract(request: &HttpRequest, _: &mut Payload) -> Self::Future {
+        ready(Ok(request.clone()))
+    }
+}
+
 // ----- Method
 
 /// Extracts the HTTP method of the request.

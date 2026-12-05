@@ -622,14 +622,14 @@ async fn dispatch(
     }
 
     // ----- Route Matching
-    let matched = match routes.at(request.path()) {
+    let matched = match routes.at(&*request.path()) {
         Ok(matched) => matched,
         Err(_) => {
             return Ok(HttpResponse::NotFound().finish());
         }
     };
 
-    let Some(route) = matched.value.get(request.method()) else {
+    let Some(route) = matched.value.get(&*request.method()) else {
         let mut methods: Vec<_> = matched.value.keys().cloned().collect();
         methods.sort_unstable();
 
