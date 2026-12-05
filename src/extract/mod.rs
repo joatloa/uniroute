@@ -1,30 +1,33 @@
-// -------------------- Extract Trait --------------------
+mod app_data;
+mod extension;
+mod json_body;
+mod path_params;
+mod query_params;
+
+pub use app_data::AppData;
+pub use extension::Extension;
+pub use json_body::JsonBody;
+pub use path_params::PathParams;
+pub use query_params::QueryParams;
 
 use std::{
-    collections::HashMap,
     convert::Infallible,
     future::{Future, Ready, ready},
     marker::PhantomData,
-    ops::{Deref, DerefMut},
     pin::Pin,
     task::{Context, Poll},
 };
 
-use bytes::Bytes;
+use http::Method;
 use pin_project_lite::pin_project;
 
-use crate::{BoxError, Extensions, Payload};
+use crate::{UnirouteError, request::HttpRequest, types::Payload};
 
 pub trait Extract: Sized {
     type Error;
     type Future: Future<Output = Result<Self, Self::Error>>;
 
-    fn extract(
-        parts: &http::request::Parts,
-        payload: &mut Payload,
-        extensions: &Extensions,
-        app_data: &Extensions,
-    ) -> Self::Future;
+    fn extract(req: &HttpRequest, payload: &mut Payload) -> Self::Future;
 }
 
 // -------------------- Implementations - Standard Types --------------------
@@ -38,14 +41,9 @@ where
     type Error = Infallible;
     type Future = OptionFuture<T::Future>;
 
-    fn extract(
-        parts: &http::request::Parts,
-        payload: &mut Payload,
-        extensions: &Extensions,
-        app_data: &Extensions,
-    ) -> Self::Future {
+    fn extract(req: &HttpRequest, payload: &mut Payload) -> Self::Future {
         OptionFuture {
-            future: T::extract(parts, payload, extensions, app_data),
+            future: T::extract(req, payload),
         }
     }
 }
@@ -84,14 +82,9 @@ where
     type Error = Infallible;
     type Future = ResultFuture<T::Future, E>;
 
-    fn extract(
-        parts: &http::request::Parts,
-        payload: &mut Payload,
-        extensions: &Extensions,
-        app_data: &Extensions,
-    ) -> Self::Future {
+    fn extract(req: &HttpRequest, payload: &mut Payload) -> Self::Future {
         ResultFuture {
-            future: T::extract(parts, payload, extensions, app_data),
+            future: T::extract(req, payload),
             _marker: PhantomData,
         }
     }
@@ -124,17 +117,12 @@ where
 
 // ----- Method
 
-impl Extract for http::Method {
+impl Extract for Method {
     type Error = Infallible;
     type Future = Ready<Result<Self, Self::Error>>;
 
-    fn extract(
-        parts: &http::request::Parts,
-        _: &mut Payload,
-        _: &Extensions,
-        _: &Extensions,
-    ) -> Self::Future {
-        ready(Ok(parts.method.clone()))
+    fn extract(request: &HttpRequest, _: &mut Payload) -> Self::Future {
+        ready(Ok(request.method().clone()))
     }
 }
 
@@ -144,13 +132,8 @@ impl Extract for http::Uri {
     type Error = Infallible;
     type Future = Ready<Result<Self, Self::Error>>;
 
-    fn extract(
-        parts: &http::request::Parts,
-        _: &mut Payload,
-        _: &Extensions,
-        _: &Extensions,
-    ) -> Self::Future {
-        ready(Ok(parts.uri.clone()))
+    fn extract(req: &HttpRequest, _: &mut Payload) -> Self::Future {
+        ready(Ok(req.uri().clone()))
     }
 }
 
@@ -160,220 +143,8 @@ impl Extract for () {
     type Error = Infallible;
     type Future = Ready<Result<Self, Self::Error>>;
 
-    fn extract(
-        _: &http::request::Parts,
-        _: &mut Payload,
-        _: &Extensions,
-        _: &Extensions,
-    ) -> Self::Future {
+    fn extract(_: &HttpRequest, _: &mut Payload) -> Self::Future {
         ready(Ok(()))
-    }
-}
-
-// -------------------- Implementations - Uniroute Extractors --------------------
-
-// ----- Extension
-pub struct Extension<T>(pub T);
-
-impl<T> Deref for Extension<T> {
-    type Target = T;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl<T> DerefMut for Extension<T> {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.0
-    }
-}
-
-impl<T> Extract for Extension<T>
-where
-    T: Clone + Send + Sync + 'static,
-{
-    type Error = BoxError;
-    type Future = Ready<Result<Self, Self::Error>>;
-
-    fn extract(
-        _: &http::request::Parts,
-        _: &mut Payload,
-        extensions: &Extensions,
-        _: &Extensions,
-    ) -> Self::Future {
-        ready(
-            extensions
-                .get::<T>()
-                .cloned()
-                .map(Extension)
-                .ok_or_else(|| {
-                    Box::new(std::io::Error::other("Request extension not found")) as BoxError
-                }),
-        )
-    }
-}
-// ----- App Data
-pub struct AppData<T>(pub T);
-
-impl<T> Deref for AppData<T> {
-    type Target = T;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl<T> DerefMut for AppData<T> {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.0
-    }
-}
-
-impl<T> Extract for AppData<T>
-where
-    T: Clone + Send + Sync + 'static,
-{
-    type Error = BoxError;
-    type Future = Ready<Result<Self, Self::Error>>;
-
-    fn extract(
-        _: &http::request::Parts,
-        _: &mut Payload,
-        _: &Extensions,
-        app_data: &Extensions,
-    ) -> Self::Future {
-        ready(app_data.get::<T>().cloned().map(AppData).ok_or_else(|| {
-            Box::new(std::io::Error::other("Application data not found")) as BoxError
-        }))
-    }
-}
-
-// ----- Query Params
-pub struct QueryParams<T>(pub T);
-
-impl<T> Deref for QueryParams<T> {
-    type Target = T;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl<T> DerefMut for QueryParams<T> {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.0
-    }
-}
-
-impl<T> Extract for QueryParams<T>
-where
-    T: serde::de::DeserializeOwned,
-{
-    type Error = BoxError;
-    type Future = Ready<Result<Self, Self::Error>>;
-
-    fn extract(
-        parts: &http::request::Parts,
-        _: &mut Payload,
-        _: &Extensions,
-        _: &Extensions,
-    ) -> Self::Future {
-        let query = parts.uri.query().unwrap_or("");
-
-        ready(
-            serde_urlencoded::from_str(query)
-                .map(QueryParams)
-                .map_err(Into::into),
-        )
-    }
-}
-
-// ----- Path Params
-pub struct PathParams<T>(pub T);
-
-impl<T> Deref for PathParams<T> {
-    type Target = T;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl<T> DerefMut for PathParams<T> {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.0
-    }
-}
-
-impl<T> Extract for PathParams<T>
-where
-    T: serde::de::DeserializeOwned,
-{
-    type Error = BoxError;
-    type Future = Ready<Result<Self, Self::Error>>;
-
-    fn extract(
-        _: &http::request::Parts,
-        _: &mut Payload,
-        extensions: &Extensions,
-        _: &Extensions,
-    ) -> Self::Future {
-        let result = extensions
-            .get::<HashMap<String, String>>()
-            .ok_or_else(|| Box::new(std::io::Error::other("Path parameters not found")) as BoxError)
-            .and_then(|params| {
-                serde_urlencoded::from_str::<T>(&serde_urlencoded::to_string(params)?)
-                    .map(PathParams)
-                    .map_err(Into::into)
-            });
-
-        ready(result)
-    }
-}
-
-// ----- Json Body
-pub struct JsonBody<T>(pub T);
-
-impl<T> Deref for JsonBody<T> {
-    type Target = T;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl<T> DerefMut for JsonBody<T> {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.0
-    }
-}
-
-impl<T> Extract for JsonBody<T>
-where
-    T: serde::de::DeserializeOwned + 'static,
-{
-    type Error = BoxError;
-    type Future = Pin<Box<dyn Future<Output = Result<Self, Self::Error>>>>;
-
-    fn extract(
-        _: &http::request::Parts,
-        payload: &mut Payload,
-        _: &Extensions,
-        _: &Extensions,
-    ) -> Self::Future {
-        use http_body_util::BodyExt;
-
-        let empty = http_body_util::Empty::<Bytes>::new().map_err(|never| match never {});
-
-        let payload = std::mem::replace(payload, Box::pin(empty));
-
-        Box::pin(async move {
-            let body = payload.collect().await?.to_bytes();
-            let value = serde_json::from_slice(&body)?;
-
-            Ok(JsonBody(value))
-        })
     }
 }
 
@@ -404,27 +175,20 @@ mod tuple_extract {
             impl<$($T: Extract + 'static),+> Extract for ($($T,)+)
             where
                 $(
-                    $T::Error: Into<BoxError>,
+                    $T::Error: Into<UnirouteError>,
                 )+
             {
-                type Error = BoxError;
+                type Error = UnirouteError;
                 type Future = $fut<$($T),+>;
 
                 fn extract(
-                    parts: &http::request::Parts,
+                    req: &HttpRequest,
                     payload: &mut Payload,
-                    extensions: &Extensions,
-                    app_data: &Extensions,
                 ) -> Self::Future {
                     $fut {
                         $(
                             $T: ExtractFuture::Future {
-                                fut: $T::extract(
-                                    parts,
-                                    payload,
-                                    extensions,
-                                    app_data,
-                                ),
+                                fut: $T::extract(req, payload),
                             },
                         )+
                     }
@@ -443,10 +207,10 @@ mod tuple_extract {
             impl<$($T: Extract),+> Future for $fut<$($T),+>
             where
                 $(
-                    $T::Error: Into<BoxError>,
+                    $T::Error: Into<UnirouteError>,
                 )+
             {
-                type Output = Result<($($T,)+), BoxError>;
+                type Output = Result<($($T,)+), UnirouteError>;
 
                 fn poll(
                     self: Pin<&mut Self>,

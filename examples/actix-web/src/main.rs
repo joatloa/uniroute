@@ -1,61 +1,90 @@
 use actix_web::{web, App, HttpServer};
 
-use bytes::Bytes;
-use http::{Method, Response, StatusCode};
-use http_body_util::Full;
+use http::Method;
 use serde::Deserialize;
 
-use uniroute::{adapters::actix, extract::JsonBody, Endpoint, Router};
+use uniroute::{
+    adapters::actix,
+    extract::{AppData, JsonBody},
+    Endpoint, HttpResponse, Router,
+};
 
-async fn hello() -> Response<Full<Bytes>> {
-    Response::builder()
-        .status(StatusCode::OK)
-        .header(http::header::CONTENT_TYPE, "text/plain; charset=utf-8")
-        .body(Full::new("Hello from Uniroute!".into()))
+// -------------------- Request Models --------------------
+
+// ---- Hello
+async fn hello() -> String {
+    "Hello from Uniroute!".to_string()
+}
+
+// ---- Health
+async fn health() -> HttpResponse {
+    HttpResponse::Ok()
+        .json(&serde_json::json!({
+            "status": "ok",
+        }))
         .unwrap()
 }
 
+// ---- Info
+async fn info(AppData(config): AppData<AppConfig>) -> HttpResponse {
+    HttpResponse::Ok()
+        .json(&serde_json::json!({
+            "name": config.app_name,
+            "version": config.version,
+        }))
+        .unwrap()
+}
+
+// ---- Create User
 #[derive(Deserialize)]
 struct CreateUser {
     name: String,
+    email: String,
 }
 
-async fn create_user(JsonBody(user): JsonBody<CreateUser>) -> Response<Full<Bytes>> {
+async fn create_user(JsonBody(user): JsonBody<CreateUser>) -> HttpResponse {
     let body = serde_json::json!({
         "message": format!("User {} created!", user.name),
-        "name": user.name,
+        "user": {
+            "name": user.name,
+            "email": user.email,
+        }
     });
 
-    Response::builder()
-        .status(StatusCode::CREATED)
-        .header(http::header::CONTENT_TYPE, "application/json")
-        .body(Full::new(Bytes::from(serde_json::to_vec(&body).unwrap())))
-        .unwrap()
+    HttpResponse::Created().json(&body).unwrap()
 }
 
-// --------------------------------------------------
-// Main
-// --------------------------------------------------
+// -------------------- Router --------------------
+struct AppConfig {
+    app_name: String,
+    version: String,
+}
 
-#[actix_web::main]
-async fn main() -> std::io::Result<()> {
-    // ----- Build Uniroute Router
-    let router = Router::new()
-        .endpoint(Endpoint::path("/hello").method(Method::GET).handler(hello))
-        .expect("Failed to register /hello");
-
-    let router = router
-        .endpoint(
+fn create_router() -> Router {
+    Router::new()
+        .app_data(AppConfig {
+            app_name: "Uniroute API".to_string(),
+            version: "0.1.0".to_string(),
+        })
+        .extend_endpoints(vec![
+            Endpoint::path("/health")
+                .method(Method::GET)
+                .handler(health),
+            Endpoint::path("/hello").method(Method::GET).handler(hello),
+            Endpoint::path("/info").method(Method::GET).handler(info),
             Endpoint::path("/users")
                 .method(Method::POST)
                 .handler(create_user),
-        )
-        .expect("Failed to register /users");
+        ])
+        .expect("Failed to register endpoints")
+}
 
-    // ----- Share Router with Actix
-    let router = web::Data::new(router);
+// Main
 
-    // ----- Start Actix Server
+#[actix_web::main]
+async fn main() -> std::io::Result<()> {
+    let router = web::Data::new(create_router());
+
     HttpServer::new(move || {
         App::new()
             .app_data(router.clone())

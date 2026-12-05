@@ -1,24 +1,23 @@
-use std::collections::HashMap;
+use std::future::Future;
+use std::{collections::HashMap, sync::Arc};
 
-use bytes::Bytes;
-use http::{Method, Request, Response};
-use http_body::Body;
-use http_body_util::BodyExt;
+use http::Method;
 use matchit::Router as PathRouter;
 
 use crate::{
-    BoxBody, BoxError, Endpoint, Extensions, Payload,
-    hooks::{OnRequest, OnRequestHandler, OnResponseHandler, RequestInfo},
+    Endpoint, Extensions, HttpRequest, HttpResponse,
+    error::UnirouteError,
+    types::{BoxBody, OnRequest, OnRequestHandler, OnResponseHandler, Payload},
 };
 
 pub struct Router {
-    endpoints: Vec<Endpoint>,
-    routes: PathRouter<HashMap<Method, usize>>,
+    pub(crate) endpoints: Vec<Endpoint>,
+    pub(crate) routes: PathRouter<HashMap<Method, usize>>,
 
-    extensions: Extensions,
+    pub(crate) extensions: Arc<Extensions>,
 
-    on_request: Option<OnRequestHandler>,
-    on_response: Option<OnResponseHandler>,
+    pub(crate) on_request: Option<OnRequestHandler>,
+    pub(crate) on_response: Option<OnResponseHandler>,
 }
 
 impl Router {
@@ -26,92 +25,76 @@ impl Router {
         Self {
             endpoints: Vec::new(),
             routes: PathRouter::new(),
-            extensions: Extensions::new(),
+            extensions: Arc::new(Extensions::new()),
             on_request: None,
             on_response: None,
         }
     }
 
-    pub async fn handle<B>(
+    pub async fn handle(
         &self,
-        request: Request<B>,
-    ) -> Result<Option<Response<BoxBody>>, BoxError>
-    where
-        B: Body<Data = Bytes> + 'static,
-        B::Error: Into<BoxError>,
-    {
-        // ----- Convert Request Body
-        let (parts, body) = request.into_parts();
-
-        let payload: Payload = Box::pin(body.map_err(Into::into));
-
-        let request = Request::from_parts(parts, payload);
-
+        mut request: HttpRequest,
+        mut payload: Payload,
+    ) -> Result<Option<HttpResponse<BoxBody>>, UnirouteError> {
         // ----- On Request
-        let request = if let Some(on_request) = &self.on_request {
-            match on_request(request).await? {
-                OnRequest::Request(request) => request,
-                OnRequest::Response(response) => return Ok(Some(response)),
+        if let Some(on_request) = &self.on_request {
+            match on_request(request, payload).await? {
+                OnRequest::Request {
+                    request: new_request,
+                    payload: new_payload,
+                } => {
+                    request = new_request;
+                    payload = new_payload;
+                }
+
+                OnRequest::Response(response) => {
+                    return Ok(Some(response));
+                }
             }
-        } else {
-            request
-        };
+        }
 
-        // ----- Preserve Request Information
-        let request_info = RequestInfo {
-            method: request.method().clone(),
-            uri: request.uri().clone(),
-            version: request.version(),
-            headers: request.headers().clone(),
-        };
+        // ----- Endpoint
 
-        // ----- Find Endpoint
-        let Some((endpoint, params)) = self.find_endpoint(request.uri().path(), request.method())
-        else {
+        // Find Endpoint
+        let Some((endpoint, params)) = self.find_endpoint(request.path(), request.method()) else {
             return Ok(None);
         };
 
-        // ----- Extract Request Parts
-        let (parts, payload) = request.into_parts();
+        // Set Route Parameters
+        *request.match_info_mut() = params;
 
-        // ----- Route Extensions
-        let mut route_extensions = Extensions::new();
-        route_extensions.insert(params);
-
-        // ----- Execute Handler
+        // Execute Handler
         let response = if let Some(handler) = &endpoint.handler {
-            Some(
-                handler
-                    .call(parts, payload, &route_extensions, &self.extensions)
-                    .await?,
-            )
+            Some(handler.call(&request, &mut payload).await?)
         } else {
             None
         };
 
         // ----- On Response
-        let response = match (self.on_response.as_ref(), response) {
-            (Some(on_response), Some(response)) => Some(on_response(response, request_info).await?),
-            (_, response) => response,
+        let res = match (self.on_response.as_ref(), response) {
+            (Some(on_response), Some(response)) => Ok(Some(on_response(response, request).await?)),
+            (_, response) => Ok(response),
         };
 
-        Ok(response)
+        res
     }
 
     // ----- Hooks
     pub fn on_request<F, Fut>(mut self, handler: F) -> Self
     where
-        F: Fn(Request<Payload>) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<OnRequest, BoxError>> + 'static,
+        F: Fn(HttpRequest, Payload) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<OnRequest, UnirouteError>> + 'static,
     {
-        self.on_request = Some(Box::new(move |request| Box::pin(handler(request))));
+        self.on_request = Some(Box::new(move |request, payload| {
+            Box::pin(handler(request, payload))
+        }));
 
         self
     }
     pub fn on_response<F, Fut>(mut self, handler: F) -> Self
     where
-        F: Fn(Response<BoxBody>, RequestInfo) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<Response<BoxBody>, BoxError>> + 'static,
+        F: Fn(HttpResponse<BoxBody>, HttpRequest) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<HttpResponse<BoxBody>, UnirouteError>> + 'static,
     {
         self.on_response = Some(Box::new(move |response, request| {
             Box::pin(handler(response, request))
@@ -176,5 +159,20 @@ impl Router {
             .collect();
 
         Some((endpoint, params))
+    }
+
+    // ----- Application Data
+
+    /// Register application data.
+    pub fn app_data<T: Send + Sync + 'static>(mut self, data: T) -> Self {
+        Arc::get_mut(&mut self.extensions)
+            .expect("cannot modify app data after sharing the router")
+            .insert(Arc::new(data));
+
+        self
+    }
+    /// Get registered application data.
+    pub fn get_app_data<T: Send + Sync + 'static>(&self) -> Option<&T> {
+        self.extensions.get::<Arc<T>>().map(Arc::as_ref)
     }
 }

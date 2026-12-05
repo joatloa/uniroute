@@ -2,7 +2,8 @@ use bytes::Bytes;
 use http::Method;
 
 use crate::{
-    BoxError, ToResponse,
+    ToResponse,
+    error::UnirouteError,
     extract::Extract,
     handler::{ErasedHandler, Handler, HandlerAdapter},
 };
@@ -43,18 +44,16 @@ impl Endpoint {
     where
         F: Handler<Args, Output = R> + Send + Sync,
         Args: Extract + 'static,
-        Args::Error: Into<BoxError>,
+        Args::Error: Into<UnirouteError>,
         R: ToResponse + 'static,
         R::Body: http_body::Body<Data = Bytes> + 'static,
-        <R::Body as http_body::Body>::Error: Into<BoxError>,
+        <R::Body as http_body::Body>::Error: Into<UnirouteError>,
     {
         self.handler = Some(Box::new(HandlerAdapter::<F, Args>::new(handler)));
-
         self
     }
 
-    // ---- Options
-
+    // ----- Options
     pub fn method(mut self, method: Method) -> Self {
         self.options.method = method;
         self
