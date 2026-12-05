@@ -115,31 +115,26 @@ fn into_actix_response(response: HttpResponse<BoxBody>) -> actix_web::Result<Act
 
 // ----- Actix Handler
 
-/// Handles an incoming Actix request using a shared Uniroute router.
+/// Handles an incoming Actix request using a worker-local Uniroute router.
 ///
 /// This function acts as the entry point between Actix Web and Uniroute:
 ///
 /// 1. Converts the Actix request and payload into Uniroute types.
-/// 2. Constructs an [`HttpRequest`] using the router's shared application data.
-/// 3. Passes the request through [`Router::handle`].
-/// 4. Converts a produced Uniroute response back into an Actix response.
-///
-/// If Uniroute does not match the request path, an Actix `404 Not Found`
-/// response is returned.
+/// 2. Constructs an [`HttpRequest`] using the worker's application data.
+/// 3. Passes the request through [`WorkerRouter::handle`].
+/// 4. Converts the Uniroute response back into an Actix response.
 ///
 /// Errors during request conversion, Uniroute request processing, or
 /// response conversion are mapped to Actix internal server errors.
 ///
-/// Register this function as an Actix service handler and provide the
-/// router through [`web::Data`].
+/// Register this function as an Actix service handler and provide a
+/// [`WorkerRouter`] through [`web::Data`].
 ///
 /// # Example
 ///
 /// ```ignore
 /// use actix_web::{web, App, HttpServer};
-/// use uniroute::{Endpoint, Router};
-/// use uniroute::adapters::actix;
-/// use http::Method;
+/// use uniroute::{Endpoint, Router, Method, adapters::actix};
 ///
 /// let router = Router::new()
 ///     .endpoint(
@@ -149,11 +144,11 @@ fn into_actix_response(response: HttpResponse<BoxBody>) -> actix_web::Result<Act
 ///     )
 ///     .unwrap();
 ///
-/// let router = web::Data::new(router);
-///
 /// HttpServer::new(move || {
+///     let worker = web::Data::new(router.worker());
+///
 ///     App::new()
-///         .app_data(router.clone())
+///         .app_data(worker)
 ///         .default_service(web::to(actix::handler))
 /// })
 /// .bind(("127.0.0.1", 8080))?

@@ -4,8 +4,11 @@ use actix_web::{http::StatusCode, test};
 use http::Method;
 use uniroute::{Endpoint, Router};
 
+// -------------------- Handler Invocation --------------------
+
 #[actix_web::test]
 async fn supports_zero_argument_handler() {
+    // ----- Setup
     let router = Router::new()
         .endpoint(
             Endpoint::path("/")
@@ -13,14 +16,19 @@ async fn supports_zero_argument_handler() {
                 .handler(|| async { "zero" }),
         )
         .unwrap();
+
     let app = init_app!(router);
 
+    // ----- Execute request
     let response = test::call_service(&app, test::TestRequest::get().uri("/").to_request()).await;
+
+    // ----- Verify Response
     assert_eq!(test::read_body(response).await.as_ref(), b"zero");
 }
 
 #[actix_web::test]
 async fn supports_request_extractor_handler() {
+    // ----- Setup
     let router = Router::new()
         .endpoint(
             Endpoint::path("/")
@@ -28,15 +36,20 @@ async fn supports_request_extractor_handler() {
                 .handler(|req: uniroute::HttpRequest| async move { req.path().to_owned() }),
         )
         .unwrap();
+
     let app = init_app!(router);
 
+    // ----- Execute request
     let response = test::call_service(&app, test::TestRequest::get().uri("/").to_request()).await;
+
+    // ----- Verify Response
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(test::read_body(response).await.as_ref(), b"/");
 }
 
 #[actix_web::test]
 async fn supports_tuple_extractors() {
+    // ----- Setup
     let router = Router::new()
         .endpoint(Endpoint::path("/tuple").method(Method::GET).handler(
             |(method, req): (http::Method, uniroute::HttpRequest)| async move {
@@ -44,15 +57,20 @@ async fn supports_tuple_extractors() {
             },
         ))
         .unwrap();
+
     let app = init_app!(router);
 
+    // ----- Execute request
     let response =
         test::call_service(&app, test::TestRequest::get().uri("/tuple").to_request()).await;
+
+    // ----- Verify Response
     assert_eq!(test::read_body(response).await.as_ref(), b"GET /tuple");
 }
 
 #[actix_web::test]
 async fn handler_can_return_response_builder_output() {
+    // ----- Setup
     let router = Router::new()
         .endpoint(
             Endpoint::path("/")
@@ -60,14 +78,19 @@ async fn handler_can_return_response_builder_output() {
                 .handler(|| async { "ok" }),
         )
         .unwrap();
+
     let app = init_app!(router);
 
+    // ----- Execute request
     let response = test::call_service(&app, test::TestRequest::get().uri("/").to_request()).await;
+
+    // ----- Verify Response
     assert_eq!(response.status(), StatusCode::OK);
 }
 
 #[actix_web::test]
 async fn supports_twelve_extractor_arguments() {
+    // ----- Setup
     let router = Router::new()
         .endpoint(Endpoint::path("/many").method(Method::GET).handler(
             |a: http::Method,
@@ -86,9 +109,13 @@ async fn supports_twelve_extractor_arguments() {
             },
         ))
         .unwrap();
+
     let app = init_app!(router);
 
+    // ----- Execute request
     let response =
         test::call_service(&app, test::TestRequest::get().uri("/many").to_request()).await;
+
+    // ----- Verify Response
     assert_eq!(test::read_body(response).await.as_ref(), b"12");
 }

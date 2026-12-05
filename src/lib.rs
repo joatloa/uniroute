@@ -2,9 +2,15 @@
 
 //! Uniroute is a lightweight, backend-independent HTTP routing framework.
 //!
-//! It provides route registration, asynchronous request handlers, request
-//! extractors, response construction, middleware hooks, and OpenAPI document
+//! It provides route registration, asynchronous request handlers, typed
+//! request extractors, response construction, middleware, request and
+//! response hooks, centralized error handling, and OpenAPI document
 //! generation.
+//!
+//! Uniroute separates application configuration from request processing.
+//! A [`Router`] stores shared route configuration and can be converted into
+//! a [`WorkerRouter`](crate::router::WorkerRouter) for use by a server worker. Each worker gets its own
+//! application-data factories while sharing configured application data.
 //!
 //! The framework can be integrated with different HTTP server backends
 //! through its adapters.
@@ -12,7 +18,7 @@
 //! # Example
 //!
 //! ```
-//! use uniroute::{Endpoint, Router, Method};
+//! use uniroute::{Endpoint, Method, Router};
 //!
 //! let router = Router::new()
 //!     .endpoint(
@@ -21,24 +27,47 @@
 //!             .handler(|| async { "Hello, world!".to_string() })
 //!     )
 //!     .unwrap();
+//!
+//! let worker = router.worker();
 //! ```
 //!
 //! # Main components
 //!
-//! - [`Router`] registers routes and dispatches incoming requests.
-//! - [`Endpoint`] describes a route, its HTTP methods, handler, and optional
-//!   OpenAPI metadata.
-//! - [`Handler`] represents an asynchronous function that handles a request.
-//! - Extractors provide typed access to request data and payloads.
+//! - [`Router`] configures the application, registers endpoints, and manages
+//!   request processing.
+//! - [`WorkerRouter`](crate::router::WorkerRouter) processes incoming requests using the shared router
+//!   configuration and worker-local application data.
+//! - [`Endpoint`] describes a route, its HTTP methods, handler, middleware,
+//!   and optional OpenAPI metadata.
+//! - [`Handler`] represents a supported asynchronous request handler.
+//! - Extractors provide typed access to request metadata, application data,
+//!   extensions, and request payloads.
 //! - [`HttpRequest`] exposes request metadata, route parameters, extensions,
 //!   and application data.
 //! - [`HttpResponse`] and [`ToResponse`] provide response construction and
 //!   conversion.
+//! - [`Next`] allows middleware to continue request processing.
+//!
+//! # Application configuration
+//!
+//! A router can be configured with:
+//!
+//! - Endpoints and their supported HTTP methods.
+//! - Shared application data and worker-local application-data factories.
+//! - Router-level and endpoint-level middleware.
+//! - Request, response, and error hooks.
+//! - OpenAPI metadata and built-in documentation routes.
 //!
 //! # Adapters
 //!
 //! The [`adapters`] module contains integrations with supported HTTP server
 //! frameworks.
+//!
+//! # OpenAPI
+//!
+//! Uniroute supports OpenAPI document generation through `utoipa`.
+//! The [`OpenApiConfig`] type configures the generated document and its
+//! built-in reference and JSON routes.
 
 // ---------- Adapters
 

@@ -9,17 +9,22 @@ use uniroute::{Endpoint, Extension, Headers, JsonBody, PathParams, QueryParams, 
 struct Id {
     id: u64,
 }
+
 #[derive(Deserialize)]
 struct Paging {
     page: u32,
 }
+
 #[derive(Deserialize)]
 struct Input {
     name: String,
 }
 
+// -------------------- Request Extraction --------------------
+
 #[actix_web::test]
 async fn extracts_path_parameters() {
+    // ----- Setup
     let router = Router::new()
         .endpoint(
             Endpoint::path("/users/{id}")
@@ -27,15 +32,20 @@ async fn extracts_path_parameters() {
                 .handler(|path: PathParams<Id>| async move { path.id.to_string() }),
         )
         .unwrap();
+
     let app = init_app!(router);
 
+    // ----- Execute request
     let response =
         test::call_service(&app, test::TestRequest::get().uri("/users/73").to_request()).await;
+
+    // ----- Verify Response
     assert_eq!(test::read_body(response).await.as_ref(), b"73");
 }
 
 #[actix_web::test]
 async fn invalid_path_parameter_is_handled_as_error() {
+    // ----- Setup
     let router = Router::new()
         .on_error(|_, _| async { uniroute::HttpResponse::BadRequest().finish() })
         .endpoint(
@@ -44,18 +54,23 @@ async fn invalid_path_parameter_is_handled_as_error() {
                 .handler(|path: PathParams<Id>| async move { path.id.to_string() }),
         )
         .unwrap();
+
     let app = init_app!(router);
 
+    // ----- Execute request
     let response = test::call_service(
         &app,
         test::TestRequest::get().uri("/users/nope").to_request(),
     )
     .await;
+
+    // ----- Verify Response
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 }
 
 #[actix_web::test]
 async fn extracts_query_parameters() {
+    // ----- Setup
     let router = Router::new()
         .endpoint(
             Endpoint::path("/search")
@@ -63,18 +78,23 @@ async fn extracts_query_parameters() {
                 .handler(|query: QueryParams<Paging>| async move { query.page.to_string() }),
         )
         .unwrap();
+
     let app = init_app!(router);
 
+    // ----- Execute request
     let response = test::call_service(
         &app,
         test::TestRequest::get().uri("/search?page=4").to_request(),
     )
     .await;
+
+    // ----- Verify Response
     assert_eq!(test::read_body(response).await.as_ref(), b"4");
 }
 
 #[actix_web::test]
 async fn invalid_query_is_an_extraction_error() {
+    // ----- Setup
     let router = Router::new()
         .on_error(|_, _| async { uniroute::HttpResponse::BadRequest().finish() })
         .endpoint(
@@ -83,8 +103,10 @@ async fn invalid_query_is_an_extraction_error() {
                 .handler(|query: QueryParams<Paging>| async move { query.page.to_string() }),
         )
         .unwrap();
+
     let app = init_app!(router);
 
+    // ----- Execute request
     let response = test::call_service(
         &app,
         test::TestRequest::get()
@@ -92,11 +114,14 @@ async fn invalid_query_is_an_extraction_error() {
             .to_request(),
     )
     .await;
+
+    // ----- Verify Response
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 }
 
 #[actix_web::test]
 async fn extracts_headers() {
+    // ----- Setup
     let router =
         Router::new()
             .endpoint(Endpoint::path("/").method(Method::GET).handler(
@@ -109,8 +134,10 @@ async fn extracts_headers() {
                 },
             ))
             .unwrap();
+
     let app = init_app!(router);
 
+    // ----- Execute request
     let response = test::call_service(
         &app,
         test::TestRequest::get()
@@ -119,11 +146,14 @@ async fn extracts_headers() {
             .to_request(),
     )
     .await;
+
+    // ----- Verify Response
     assert_eq!(test::read_body(response).await.as_ref(), b"present");
 }
 
 #[actix_web::test]
 async fn extracts_json_body() {
+    // ----- Setup
     let router = Router::new()
         .endpoint(
             Endpoint::path("/")
@@ -131,8 +161,10 @@ async fn extracts_json_body() {
                 .handler(|body: JsonBody<Input>| async move { body.name.clone() }),
         )
         .unwrap();
+
     let app = init_app!(router);
 
+    // ----- Execute request
     let response = test::call_service(
         &app,
         test::TestRequest::post()
@@ -141,11 +173,14 @@ async fn extracts_json_body() {
             .to_request(),
     )
     .await;
+
+    // ----- Verify Response
     assert_eq!(test::read_body(response).await.as_ref(), b"Ada");
 }
 
 #[actix_web::test]
 async fn malformed_json_is_an_extraction_error() {
+    // ----- Setup
     let router = Router::new()
         .on_error(|_, _| async { uniroute::HttpResponse::BadRequest().finish() })
         .endpoint(
@@ -154,8 +189,10 @@ async fn malformed_json_is_an_extraction_error() {
                 .handler(|body: JsonBody<Input>| async move { body.name.clone() }),
         )
         .unwrap();
+
     let app = init_app!(router);
 
+    // ----- Execute request
     let response = test::call_service(
         &app,
         test::TestRequest::post()
@@ -165,16 +202,22 @@ async fn malformed_json_is_an_extraction_error() {
             .to_request(),
     )
     .await;
+
+    // ----- Verify Response
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 }
 
+// -------------------- Request Extensions --------------------
+
 #[actix_web::test]
 async fn extracts_request_extension_inserted_by_middleware() {
+    // ----- Setup
     let router = Router::new()
         .middleware(|request, payload, next| async move {
             request
                 .extensions_mut()
                 .insert(String::from("from-middleware"));
+
             next.call(request, payload).await
         })
         .endpoint(
@@ -183,14 +226,19 @@ async fn extracts_request_extension_inserted_by_middleware() {
                 .handler(|value: Extension<String>| async move { value.to_string() }),
         )
         .unwrap();
+
     let app = init_app!(router);
 
+    // ----- Execute request
     let response = test::call_service(&app, test::TestRequest::get().uri("/").to_request()).await;
+
+    // ----- Verify Response
     assert_eq!(test::read_body(response).await.as_ref(), b"from-middleware");
 }
 
 #[actix_web::test]
 async fn missing_extension_is_an_extraction_error() {
+    // ----- Setup
     let router = Router::new()
         .on_error(|_, _| async { uniroute::HttpResponse::BadRequest().finish() })
         .endpoint(
@@ -199,14 +247,21 @@ async fn missing_extension_is_an_extraction_error() {
                 .handler(|value: Extension<String>| async move { value.to_string() }),
         )
         .unwrap();
+
     let app = init_app!(router);
 
+    // ----- Execute request
     let response = test::call_service(&app, test::TestRequest::get().uri("/").to_request()).await;
+
+    // ----- Verify Response
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 }
 
+// -------------------- Optional and Result Extractors --------------------
+
 #[actix_web::test]
 async fn option_extractor_swallows_inner_extraction_failure() {
+    // ----- Setup
     let router = Router::new()
         .endpoint(Endpoint::path("/optional").method(Method::GET).handler(
             |query: Option<QueryParams<Paging>>| async move {
@@ -216,15 +271,20 @@ async fn option_extractor_swallows_inner_extraction_failure() {
             },
         ))
         .unwrap();
+
     let app = init_app!(router);
 
+    // ----- Execute request
     let response =
         test::call_service(&app, test::TestRequest::get().uri("/optional").to_request()).await;
+
+    // ----- Verify Response
     assert_eq!(test::read_body(response).await.as_ref(), b"none");
 }
 
 #[actix_web::test]
 async fn result_extractor_preserves_inner_extraction_error() {
+    // ----- Setup
     let router = Router::new()
         .endpoint(Endpoint::path("/result").method(Method::GET).handler(
             |query: Result<QueryParams<Paging>, uniroute::UnirouteError>| async move {
@@ -232,8 +292,10 @@ async fn result_extractor_preserves_inner_extraction_error() {
             },
         ))
         .unwrap();
+
     let app = init_app!(router);
 
+    // ----- Execute request
     let response = test::call_service(
         &app,
         test::TestRequest::get()
@@ -241,5 +303,7 @@ async fn result_extractor_preserves_inner_extraction_error() {
             .to_request(),
     )
     .await;
+
+    // ----- Verify Response
     assert_eq!(test::read_body(response).await.as_ref(), b"error");
 }

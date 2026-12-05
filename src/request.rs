@@ -234,7 +234,7 @@ impl HttpRequest {
     /// Shared application data is returned with `Arc` ownership. Worker-local
     /// application data is returned with `Rc` ownership.
     ///
-    /// The returned [`AppData`](crate::AppData) provides access to the
+    /// The returned [`AppData`] provides access to the
     /// underlying value through dereferencing.
     pub fn app_data<T: 'static>(&self) -> Option<AppData<T>> {
         if let Some(data) = self.inner.app_data.get::<std::sync::Arc<T>>() {

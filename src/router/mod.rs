@@ -3,21 +3,21 @@
 //! This module provides the [`Router`] API for configuring application routes,
 //! middleware, hooks, application data, and OpenAPI metadata.
 //!
-//! A router can be converted into a [`WorkerRouter`] for use by a server
+//! A router can be converted into a [`WorkerRouter`](crate::router::WorkerRouter) for use by a server
 //! worker. The worker router shares the registered route configuration while
 //! owning its own worker-local application data.
 //!
 //! # Modules
 //!
-//! - [`error`] defines errors that can occur during route registration.
-//! - [`router`] contains the shared router configuration and route storage.
-//! - [`worker`] contains the worker-local router used to process requests.
+//! - `error` defines errors that can occur during route registration.
+//! - `router` contains the shared router configuration and route storage.
+//! - `worker` contains the worker-local router used to process requests.
 //!
 //! # Router lifecycle
 //!
 //! 1. Create a [`Router`] and register endpoints, middleware, hooks, and
 //!    application data.
-//! 2. Initialize a [`WorkerRouter`] for each server worker using
+//! 2. Initialize a [`WorkerRouter`](crate::router::WorkerRouter) for each server worker using
 //!    [`Router::worker`].
 //! 3. Pass incoming requests to the worker router for processing.
 //!
@@ -41,10 +41,6 @@
 //! // Initialize a router instance for a server worker.
 //! let worker = router.worker();
 //! ```
-//!
-//! [`error`]: crate::router::error
-//! [`router`]: crate::router::router
-//! [`worker`]: crate::router::worker
 
 // ---------- Error
 
@@ -58,7 +54,7 @@ pub use error::RouteError;
 mod router;
 
 /// Internal route representation and shared router configuration.
-pub(crate) use router::{RegisteredRoute, RouterInner};
+pub(crate) use router::{RegisteredRoute, RouterInner, generate_openapi};
 
 /// The application router used to configure routes and request processing.
 pub use router::Router;

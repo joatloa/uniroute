@@ -18,7 +18,7 @@ fn endpoint(path: &str, metadata: OpenApiMetadata) -> Endpoint {
 
 #[test]
 fn generates_document_with_info_and_path_operation() {
-    // ---- Setup
+    // ----- Setup
     let router = Router::new()
         .endpoint(endpoint(
             "/health",
@@ -30,11 +30,11 @@ fn generates_document_with_info_and_path_operation() {
         ))
         .unwrap();
 
-    // ---- Generate and serialize the OpenAPI document.
+    // ----- Generate OpenAPI document
     let document = router.openapi("Example", "1.0.0").unwrap();
     let value = serde_json::to_value(document).unwrap();
 
-    // ---- Verify
+    // ----- Verify Document
     assert_eq!(value["info"]["title"], "Example");
     assert_eq!(value["info"]["version"], "1.0.0");
     assert_eq!(value["paths"]["/health"]["get"]["operationId"], "health");
@@ -48,7 +48,7 @@ fn generates_document_with_info_and_path_operation() {
 
 #[test]
 fn rejects_duplicate_operation_ids() {
-    // ---- Setup
+    // ----- Setup
     let router = Router::new()
         .endpoint(endpoint(
             "/one",
@@ -67,10 +67,10 @@ fn rejects_duplicate_operation_ids() {
         ))
         .unwrap();
 
-    // ---- Attempt to generate the OpenAPI document.
+    // ----- Generate OpenAPI document
     let result = router.openapi("Example", "1");
 
-    // ---- Verify
+    // ----- Verify Error
     assert!(matches!(result, Err(OpenApiError::DuplicateOperationId(_))));
 }
 
@@ -78,15 +78,15 @@ fn rejects_duplicate_operation_ids() {
 
 #[test]
 fn rejects_undocumented_path_parameters() {
-    // ---- Setup
+    // ----- Setup
     let router = Router::new()
         .endpoint(endpoint("/users/{id}", OpenApiMetadata::default()))
         .unwrap();
 
-    // ---- Attempt to generate the OpenAPI document.
+    // ----- Generate OpenAPI document
     let result = router.openapi("Example", "1");
 
-    // ---- Verify
+    // ----- Verify Error
     assert!(matches!(
         result,
         Err(OpenApiError::MissingPathParameter { .. })
@@ -95,14 +95,13 @@ fn rejects_undocumented_path_parameters() {
 
 #[test]
 fn accepts_documented_path_parameters() {
-    // ---- Setup
+    // ----- Setup
     let parameter = ParameterBuilder::new()
         .name("id")
         .parameter_in(ParameterIn::Path)
         .required(utoipa::openapi::Required::True)
         .build();
 
-    // Register a route with the documented path parameter.
     let router = Router::new()
         .endpoint(endpoint(
             "/users/{id}",
@@ -113,10 +112,10 @@ fn accepts_documented_path_parameters() {
         ))
         .unwrap();
 
-    // ---- Generate the OpenAPI document.
+    // ----- Generate OpenAPI document
     let result = router.openapi("Example", "1");
 
-    // ---- Verify
+    // ----- Verify Document
     assert!(result.is_ok());
 }
 
@@ -124,7 +123,7 @@ fn accepts_documented_path_parameters() {
 
 #[test]
 fn rejects_duplicate_response_statuses() {
-    // ---- Setup
+    // ----- Setup
     let router = Router::new()
         .endpoint(endpoint(
             "/",
@@ -146,10 +145,10 @@ fn rejects_duplicate_response_statuses() {
         ))
         .unwrap();
 
-    // ---- Attempt to generate the OpenAPI document.
+    // ----- Generate OpenAPI document
     let result = router.openapi("Example", "1");
 
-    // ---- Verify
+    // ----- Verify Error
     assert!(matches!(
         result,
         Err(OpenApiError::DuplicateResponseStatus { .. })
@@ -160,20 +159,19 @@ fn rejects_duplicate_response_statuses() {
 
 #[test]
 fn rejects_duplicate_parameters_in_same_location() {
-    // ---- Setup
-    let first = utoipa::openapi::path::ParameterBuilder::new()
+    // ----- Setup
+    let first = ParameterBuilder::new()
         .name("q")
         .parameter_in(ParameterIn::Query)
         .required(utoipa::openapi::Required::False)
         .build();
 
-    let second = utoipa::openapi::path::ParameterBuilder::new()
+    let second = ParameterBuilder::new()
         .name("q")
         .parameter_in(ParameterIn::Query)
         .required(utoipa::openapi::Required::False)
         .build();
 
-    // Register an endpoint containing both parameters.
     let router = Router::new()
         .endpoint(endpoint(
             "/search",
@@ -184,12 +182,46 @@ fn rejects_duplicate_parameters_in_same_location() {
         ))
         .unwrap();
 
-    // ---- Attempt to generate the OpenAPI document.
+    // ----- Generate OpenAPI document
     let result = router.openapi("Example", "1");
 
-    // ---- Verify
+    // ----- Verify Error
     assert!(matches!(
         result,
         Err(OpenApiError::DuplicateParameter { .. })
     ));
+}
+
+// -------------------- Distinct Parameter Locations --------------------
+
+#[test]
+fn accepts_same_parameter_name_in_different_locations() {
+    // ----- Setup
+    let query = ParameterBuilder::new()
+        .name("token")
+        .parameter_in(ParameterIn::Query)
+        .required(utoipa::openapi::Required::False)
+        .build();
+
+    let header = ParameterBuilder::new()
+        .name("token")
+        .parameter_in(ParameterIn::Header)
+        .required(utoipa::openapi::Required::False)
+        .build();
+
+    let router = Router::new()
+        .endpoint(endpoint(
+            "/resource",
+            OpenApiMetadata {
+                parameters: vec![query, header],
+                ..Default::default()
+            },
+        ))
+        .unwrap();
+
+    // ----- Generate OpenAPI document
+    let result = router.openapi("Example", "1");
+
+    // ----- Verify Document
+    assert!(result.is_ok());
 }

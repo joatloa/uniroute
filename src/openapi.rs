@@ -16,13 +16,31 @@ use crate::endpoint::{Content, OpenApiMetadata, Response};
 /// Operation-specific metadata belongs in [`OpenApiMetadata`]. This
 /// configuration describes the document as a whole.
 ///
-/// All fields are optional so the default configuration produces a document
-/// containing only its generated paths and API information.
-#[derive(Clone, Default)]
+/// The default configuration enables two built-in routes:
+/// `/api/reference` for Scalar and `/api/openapi.json` for the generated
+/// OpenAPI document. Both routes can be customized or disabled.
+#[derive(Clone)]
 pub struct OpenApiConfig {
-    /// The OpenAPI specification version to generate.
+    /// Title used in the generated OpenAPI document.
+    pub title: String,
+
+    /// Version used in the generated OpenAPI document.
+    pub document_version: String,
+
+    /// Path serving the Scalar API reference page.
     ///
-    /// When omitted, the version selected by `utoipa` is used.
+    /// Set to `None` to disable the reference page.
+    pub reference_path: Option<String>,
+
+    /// Path serving the generated OpenAPI JSON document.
+    ///
+    /// Set to `None` to disable the JSON endpoint.
+    pub json_path: Option<String>,
+
+    /// Whether both built-in OpenAPI routes are disabled.
+    pub disabled: bool,
+
+    /// The OpenAPI specification version to generate.
     pub version: Option<OpenApiVersion>,
 
     /// Servers that expose this API.
@@ -45,6 +63,72 @@ pub struct OpenApiConfig {
 
     /// URI identifying this OpenAPI document.
     pub self_uri: Option<String>,
+}
+
+impl Default for OpenApiConfig {
+    fn default() -> Self {
+        Self {
+            title: "Uniroute API".into(),
+            document_version: "0.1.0".into(),
+            reference_path: Some("/api/reference".into()),
+            json_path: Some("/api/openapi.json".into()),
+            disabled: false,
+            version: None,
+            servers: None,
+            components: None,
+            security: None,
+            tags: None,
+            external_docs: None,
+            json_schema_dialect: None,
+            self_uri: None,
+        }
+    }
+}
+
+impl OpenApiConfig {
+    /// Creates an OpenAPI configuration with the supplied document title and version.
+    pub fn new(title: impl Into<String>, version: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            document_version: version.into(),
+            ..Self::default()
+        }
+    }
+
+    /// Changes the path used by the Scalar API reference page.
+    pub fn reference_path(mut self, path: impl Into<String>) -> Self {
+        self.reference_path = Some(normalize_openapi_path(path.into()));
+        self
+    }
+
+    /// Changes the path used by the OpenAPI JSON endpoint.
+    pub fn json_path(mut self, path: impl Into<String>) -> Self {
+        self.json_path = Some(normalize_openapi_path(path.into()));
+        self
+    }
+
+    /// Disables both built-in OpenAPI routes.
+    pub fn disabled(mut self) -> Self {
+        self.disabled = true;
+        self
+    }
+
+    /// Disables only the Scalar API reference page.
+    pub fn without_reference(mut self) -> Self {
+        self.reference_path = None;
+        self
+    }
+
+    /// Disables the OpenAPI JSON endpoint and the Scalar page that depends on it.
+    pub fn without_json(mut self) -> Self {
+        self.json_path = None;
+        self.reference_path = None;
+        self
+    }
+}
+
+fn normalize_openapi_path(path: String) -> String {
+    if path.starts_with('/') { path } else { format!("/{path}") }
 }
 
 // -------------------- Errors --------------------

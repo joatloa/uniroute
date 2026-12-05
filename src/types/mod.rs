@@ -23,10 +23,8 @@ pub use shared_app_data::AppDataFactory;
 
 mod body;
 
-pub(crate) use body::BoxBody;
-
 /// Request and response body types.
-pub use body::{EitherBody, Payload};
+pub use body::{BoxBody, EitherBody, Payload};
 
 // ---------- Hooks
 

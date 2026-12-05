@@ -4,10 +4,11 @@ use http::{HeaderValue, Method, header::ALLOW};
 use matchit::Router as PathRouter;
 
 use crate::{
-    Extensions, HttpRequest, HttpResponse,
+    Extensions, HttpRequest, HttpResponse, OpenApiMetadata,
     error::UnirouteError,
     middleware::{MiddlewareFunction, compose},
-    router::{RegisteredRoute, RouterInner},
+    openapi::OpenApiConfig,
+    router::{RegisteredRoute, RouterInner, generate_openapi},
     types::{BoxBody, OnRequest, OnRequestHandler, OnResponseHandler, Payload},
 };
 
@@ -17,7 +18,7 @@ use crate::{
 /// the application-data values created for its worker through an `Rc`.
 /// Those local values may be `!Send` and `!Sync`.
 ///
-/// Create one using [`Router::worker`].
+/// Create one using [`crate::router::Router::worker`].
 pub struct WorkerRouter {
     /// Shared, immutable router configuration.
     pub(crate) inner: Arc<RouterInner>,
@@ -53,12 +54,16 @@ impl WorkerRouter {
         let routes = Arc::clone(&self.inner.routes);
         let on_request = self.inner.on_request.clone();
         let on_response = self.inner.on_response.clone();
+        let openapi_operations = self.inner.openapi_operations.clone();
+        let openapi_config = self.inner.openapi_config.clone();
 
         let terminal: MiddlewareFunction = Box::new(move |request, payload| {
             Box::pin(dispatch(
                 Arc::clone(&routes),
                 on_request.clone(),
                 on_response.clone(),
+                openapi_operations.clone(),
+                openapi_config.clone(),
                 request,
                 payload,
             ))
@@ -122,6 +127,8 @@ async fn dispatch(
     routes: Arc<PathRouter<HashMap<Method, RegisteredRoute>>>,
     on_request: Option<OnRequestHandler>,
     on_response: Option<OnResponseHandler>,
+    openapi_operations: Vec<(String, Method, OpenApiMetadata)>,
+    openapi_config: Option<OpenApiConfig>,
     mut request: HttpRequest,
     mut payload: Payload,
 ) -> Result<HttpResponse<BoxBody>, UnirouteError> {
@@ -140,6 +147,19 @@ async fn dispatch(
             OnRequest::Response(response) => {
                 return Ok(response);
             }
+        }
+    }
+
+    // ----- Built-in OpenAPI routes
+
+    if let Some(config) = openapi_config.as_ref().filter(|config| !config.disabled) {
+        if let Some(response) = openapi_response(
+            config,
+            &openapi_operations,
+            request.path(),
+            request.method(),
+        )? {
+            return Ok(response);
         }
     }
 
@@ -199,4 +219,82 @@ async fn dispatch(
     let next = compose(middlewares, terminal);
 
     next(request, payload).await
+}
+
+/// Resolves the built-in OpenAPI endpoints when the request targets one.
+fn openapi_response(
+    config: &OpenApiConfig,
+    operations: &[(String, Method, OpenApiMetadata)],
+    path: &str,
+    method: &Method,
+) -> Result<Option<HttpResponse<BoxBody>>, UnirouteError> {
+    let is_reference = config.reference_path.as_deref() == Some(path);
+    let is_json = config.json_path.as_deref() == Some(path);
+
+    if !is_reference && !is_json {
+        return Ok(None);
+    }
+
+    if method != &Method::GET {
+        let response = HttpResponse::MethodNotAllowed()
+            .insert_header(ALLOW, HeaderValue::from_static("GET"))
+            .finish();
+        return Ok(Some(response));
+    }
+
+    let document = generate_openapi(
+        operations,
+        Some(config),
+        config.title.clone(),
+        config.document_version.clone(),
+    )
+    .map_err(|error| UnirouteError::Internal(Box::new(error)))?;
+
+    if is_json {
+        let response = HttpResponse::Ok()
+            .json(&document)
+            .map_err(|error| UnirouteError::Serialization(Box::new(error)))?;
+        return Ok(Some(response));
+    }
+
+    let Some(spec_url) = config.json_path.as_deref() else {
+        return Ok(Some(HttpResponse::NotFound().finish()));
+    };
+
+    let html = scalar_reference_html(spec_url);
+    Ok(Some(
+        HttpResponse::Ok()
+            .content_type("text/html; charset=utf-8")
+            .body(html),
+    ))
+}
+
+/// Builds the HTML document hosting Scalar's API reference component.
+fn scalar_reference_html(spec_url: &str) -> String {
+    let spec_url = html_attribute_escape(spec_url);
+
+    format!(
+        r#"<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>API Reference</title>
+  <style>html,body{{margin:0;min-height:100%;}}</style>
+</head>
+<body>
+  <script src="https://cdn.jsdelivr.net/npm/@scalar/api-reference"></script>
+  <scalar-api-reference spec-url="{spec_url}"></scalar-api-reference>
+</body>
+</html>"#
+    )
+}
+
+/// Escapes a value before inserting it into a quoted HTML attribute.
+fn html_attribute_escape(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
