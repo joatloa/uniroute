@@ -53,6 +53,10 @@ pub enum UnirouteError {
     #[error("extractor error: {0}")]
     Extractor(#[source] BoxError),
 
+    /// An error indicating that worker execution is disabled for this router.
+    #[error("worker execution is disabled for this router")]
+    WorkerExecutionDisabled,
+
     /// An internal error encountered during framework processing.
     #[error("internal error: {0}")]
     Internal(#[source] BoxError),

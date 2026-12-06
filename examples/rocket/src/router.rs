@@ -41,6 +41,7 @@ pub fn create_router() -> Router {
                 },
             ],
         })
+        .unwrap()
         // Router middleware wraps the entire dispatch pipeline.
         .middleware(middleware::logger)
         .middleware(middleware::response_header)

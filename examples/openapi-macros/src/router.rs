@@ -45,6 +45,7 @@ pub fn create_router() -> Router {
                 },
             ],
         })
+        .unwrap()
         // ----- Router Middleware
         .middleware(middleware::logger)
         .middleware(middleware::response_header)

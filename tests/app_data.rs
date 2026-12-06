@@ -37,6 +37,7 @@ async fn worker_local_non_send_data_is_extracted() {
     let router =
         Router::new()
             .app_data_factory(|| RefCell::new(17usize))
+            .unwrap()
             .endpoint(Endpoint::path("/").method(Method::GET).handler(
                 |data: WorkerData<RefCell<usize>>| async move { data.borrow().to_string() },
             ))
@@ -56,6 +57,7 @@ async fn worker_factory_state_is_independent_between_workers() {
     // ----- Setup
     let router = Router::new()
         .app_data_factory(|| RefCell::new(0usize))
+        .unwrap()
         .endpoint(Endpoint::path("/").method(Method::GET).handler(
             |data: WorkerData<RefCell<usize>>| async move {
                 *data.borrow_mut() += 1;

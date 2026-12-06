@@ -42,6 +42,12 @@
 //! let worker = router.worker();
 //! ```
 
+// ---------- Handle Requests
+
+pub(crate) mod handle;
+
+pub(crate) use handle::handle_request;
+
 // ---------- Error
 
 mod error;

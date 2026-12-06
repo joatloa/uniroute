@@ -1,3 +1,5 @@
+use std::{collections::HashMap, rc::Rc, sync::Arc};
+
 use actix_web::{
     HttpRequest as ActixHttpRequest, HttpResponse as ActixHttpResponse,
     error::ErrorInternalServerError, web,
@@ -7,7 +9,7 @@ use http_body::Frame;
 use http_body_util::{BodyExt, StreamBody};
 
 use crate::{
-    HttpRequest, HttpResponse,
+    Extensions, HttpRequest, HttpResponse, Router,
     error::UnirouteError,
     router::WorkerRouter,
     types::{BoxBody, Payload},
@@ -167,6 +169,44 @@ pub async fn handler(
         router.shared_app_data(),
         router.app_data(),
         std::collections::HashMap::new(),
+    );
+
+    match router
+        .handle(request, payload)
+        .await
+        .map_err(ErrorInternalServerError)?
+    {
+        Some(response) => into_actix_response(response),
+        None => Ok(ActixHttpResponse::NotFound().finish()),
+    }
+}
+
+/// Handles an incoming Actix request using the router directly.
+///
+/// This handler is intended for routers configured with
+/// [`Router::disable_workers`]. It executes on the existing Actix worker
+/// thread and does not initialize a `WorkerRouter`.
+///
+/// Shared application data remains available through `SharedData<T>`.
+/// Worker-local application data is not available.
+pub async fn direct_handler(
+    router: web::Data<Router>,
+    request: ActixHttpRequest,
+    payload: web::Payload,
+) -> actix_web::Result<ActixHttpResponse> {
+    if !router.inner.workers_enabled {
+        return Err(ErrorInternalServerError(
+            UnirouteError::WorkerExecutionDisabled,
+        ));
+    }
+
+    let (parts, payload) = into_request(request, payload).map_err(ErrorInternalServerError)?;
+
+    let request = HttpRequest::new(
+        parts,
+        Arc::clone(&router.inner.shared_app_data),
+        Rc::new(Extensions::new()),
+        HashMap::new(),
     );
 
     match router

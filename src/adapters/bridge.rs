@@ -21,7 +21,8 @@ use tokio::{
 };
 
 use crate::{
-    HttpRequest, HttpResponse, Router, error::UnirouteError, router::WorkerRouter, types::Payload,
+    Extensions, HttpRequest, HttpResponse, Router, error::UnirouteError, router::WorkerRouter,
+    types::Payload,
 };
 
 // -------------------- Constants --------------------
@@ -44,6 +45,44 @@ pub(crate) struct ResponseMessage {
     pub(crate) body: mpsc::Receiver<BodyFrame>,
 }
 
+// -------------------- Execution Mode --------------------
+
+pub(crate) enum ExecutionRouter {
+    Worker(WorkerRouter),
+    Direct(Router),
+}
+
+impl ExecutionRouter {
+    async fn handle(
+        &self,
+        parts: Parts,
+        payload: Payload,
+    ) -> Result<Option<HttpResponse>, UnirouteError> {
+        match self {
+            Self::Worker(worker) => {
+                let request = HttpRequest::new(
+                    parts,
+                    worker.shared_app_data(),
+                    worker.app_data(),
+                    HashMap::new(),
+                );
+
+                worker.handle(request, payload).await
+            }
+            Self::Direct(router) => {
+                let request = HttpRequest::new(
+                    parts,
+                    Arc::clone(&router.inner.shared_app_data),
+                    Rc::new(Extensions::new()),
+                    HashMap::new(),
+                );
+
+                router.handle(request, payload).await
+            }
+        }
+    }
+}
+
 // -------------------- Bridge --------------------
 
 struct BridgeInner {
@@ -52,7 +91,7 @@ struct BridgeInner {
 }
 
 /// Shared communication interface between framework adapters and the
-/// Uniroute workers.
+/// Uniroute execution threads.
 #[derive(Clone)]
 pub(crate) struct Bridge {
     inner: Arc<BridgeInner>,
@@ -70,7 +109,7 @@ impl Bridge {
         }
     }
 
-    /// Forwards a request to a worker using round-robin distribution.
+    /// Forwards a request to an execution thread using round-robin distribution.
     pub(crate) async fn send(
         &self,
         parts: Parts,
@@ -88,17 +127,20 @@ impl Bridge {
                 response: response_sender,
             })
             .await
-            .map_err(|_| io::Error::other("Uniroute worker is unavailable"))?;
+            .map_err(|_| io::Error::other("Uniroute execution thread is unavailable"))?;
 
         response_receiver
             .await
-            .map_err(|_| io::Error::other("Uniroute worker dropped the response"))?
+            .map_err(|_| io::Error::other("Uniroute execution thread dropped the response"))?
     }
 }
 
-// -------------------- Worker Pool --------------------
+// -------------------- Execution Pool --------------------
 
-/// Owns the local worker threads and their communication channels.
+/// Owns the Uniroute execution threads and their communication channels.
+///
+/// Depending on the router configuration, these threads execute either
+/// worker-local `WorkerRouter` instances or the `Router` directly.
 pub(crate) struct WorkerPool {
     bridge: Bridge,
     shutdown_senders: Vec<oneshot::Sender<()>>,
@@ -106,10 +148,10 @@ pub(crate) struct WorkerPool {
 }
 
 impl WorkerPool {
-    /// Starts `worker_count` independent Uniroute workers.
+    /// Starts the Uniroute execution threads.
     ///
-    /// Each worker receives its own OS thread, current-thread Tokio runtime,
-    /// LocalSet, and WorkerRouter.
+    /// When workers are enabled, each thread receives its own `WorkerRouter`.
+    /// When workers are disabled, one thread executes the `Router` directly.
     pub(crate) fn new(router: Router, worker_count: usize) -> io::Result<Self> {
         if worker_count == 0 {
             return Err(io::Error::new(
@@ -118,52 +160,62 @@ impl WorkerPool {
             ));
         }
 
+        let direct = !router.inner.workers_enabled;
+
+        if direct {
+            return Err(io::Error::other(UnirouteError::WorkerExecutionDisabled));
+        }
+
+        let execution_count = if direct { 1 } else { worker_count };
+
         let router = Arc::new(router);
 
-        // ----- Worker Channels
+        // ----- Channels
+        let mut senders = Vec::with_capacity(execution_count);
+        let mut receivers = Vec::with_capacity(execution_count);
 
-        let mut senders = Vec::with_capacity(worker_count);
-        let mut receivers = Vec::with_capacity(worker_count);
-
-        for _ in 0..worker_count {
+        for _ in 0..execution_count {
             let (sender, receiver) = mpsc::channel(REQUEST_QUEUE_CAPACITY);
 
             senders.push(sender);
             receivers.push(receiver);
         }
 
-        // ----- Worker Runtimes
+        // ----- Runtimes
+        let mut runtimes = Vec::with_capacity(execution_count);
 
-        // Build runtimes before starting threads so runtime creation errors
-        // can be returned directly to the caller.
-        let mut runtimes = Vec::with_capacity(worker_count);
-
-        for _ in 0..worker_count {
+        for _ in 0..execution_count {
             let runtime = Builder::new_current_thread().enable_all().build()?;
 
             runtimes.push(runtime);
         }
 
-        // ----- Worker Threads
-
-        let mut shutdown_senders = Vec::with_capacity(worker_count);
-        let mut threads = Vec::with_capacity(worker_count);
+        // ----- Execution Threads
+        let mut shutdown_senders = Vec::with_capacity(execution_count);
+        let mut threads = Vec::with_capacity(execution_count);
 
         for (index, (receiver, runtime)) in receivers.into_iter().zip(runtimes).enumerate() {
             let (shutdown_sender, shutdown_receiver) = oneshot::channel();
             let router = Arc::clone(&router);
+            let direct = direct;
 
             let thread = thread::Builder::new()
-                .name(format!("uniroute-worker-{index}"))
+                .name(format!("uniroute-execution-{index}"))
                 .spawn(move || {
-                    // WorkerRouter is created inside its own thread because
-                    // it contains worker-local, non-Send state.
-                    let worker = Rc::new(router.worker());
+                    let execution = if direct {
+                        ExecutionRouter::Direct((*router).clone())
+                    } else {
+                        ExecutionRouter::Worker(
+                            router.worker().expect("worker configuration was validated"),
+                        )
+                    };
+
+                    let execution = Rc::new(execution);
                     let local = tokio::task::LocalSet::new();
 
                     local.block_on(
                         &runtime,
-                        worker_loop(worker, receiver, Some(shutdown_receiver)),
+                        worker_loop(execution, receiver, Some(shutdown_receiver)),
                     );
                 });
 
@@ -173,7 +225,6 @@ impl WorkerPool {
                     threads.push(thread);
                 }
                 Err(error) => {
-                    // Stop any workers that were already started.
                     for sender in shutdown_senders.drain(..) {
                         let _ = sender.send(());
                     }
@@ -198,7 +249,7 @@ impl WorkerPool {
         self.bridge.clone()
     }
 
-    /// Signals all workers to finish active requests and joins their threads.
+    /// Signals all execution threads to finish active requests and joins them.
     pub(crate) async fn shutdown(self) {
         let Self {
             bridge: _,
@@ -221,7 +272,7 @@ impl WorkerPool {
 
 // -------------------- Request Processing --------------------
 
-async fn process_request(worker: Rc<WorkerRouter>, request: RequestMessage) {
+async fn process_request(execution: Rc<ExecutionRouter>, request: RequestMessage) {
     let RequestMessage {
         parts,
         body,
@@ -229,30 +280,18 @@ async fn process_request(worker: Rc<WorkerRouter>, request: RequestMessage) {
     } = request;
 
     // ----- Request Body
-
     let body_stream = stream::unfold(body, |mut receiver| async move {
         receiver.recv().await.map(|frame| {
             let frame = frame.map_err(|error| UnirouteError::Body(Box::new(error)));
-
             (frame, receiver)
         })
     });
 
     let payload: Payload = Box::pin(StreamBody::new(body_stream));
 
-    // ----- Build Request
-
-    let request = HttpRequest::new(
-        parts,
-        worker.shared_app_data(),
-        worker.app_data(),
-        HashMap::new(),
-    );
-
     // ----- Execute Request
-
     let result = tokio::select! {
-        result = worker.handle(request, payload) => result,
+        result = execution.handle(parts, payload) => result,
         _ = response.closed() => return,
     };
 
@@ -266,12 +305,10 @@ async fn process_request(worker: Rc<WorkerRouter>, request: RequestMessage) {
     };
 
     // ----- Response Body
-
     let (parts, mut body) = uniroute_response.into_inner().into_parts();
     let (body_sender, body_receiver) = mpsc::channel(BODY_CHANNEL_CAPACITY);
 
     // ----- Send Response
-
     if response
         .send(Ok(ResponseMessage {
             parts,
@@ -283,7 +320,6 @@ async fn process_request(worker: Rc<WorkerRouter>, request: RequestMessage) {
     }
 
     // ----- Stream Response
-
     while let Some(frame) = body.frame().await {
         let frame = frame.map_err(io::Error::other);
 
@@ -293,10 +329,10 @@ async fn process_request(worker: Rc<WorkerRouter>, request: RequestMessage) {
     }
 }
 
-// -------------------- Worker Loop --------------------
+// -------------------- Execution Loop --------------------
 
 pub(crate) async fn worker_loop(
-    worker: Rc<WorkerRouter>,
+    execution: Rc<ExecutionRouter>,
     mut receiver: mpsc::Receiver<RequestMessage>,
     shutdown: Option<oneshot::Receiver<()>>,
 ) {
@@ -317,7 +353,7 @@ pub(crate) async fn worker_loop(
 
                 while let Some(request) = receiver.recv().await {
                     tasks.spawn_local(
-                        process_request(Rc::clone(&worker), request)
+                        process_request(Rc::clone(&execution), request)
                     );
                 }
 
@@ -326,7 +362,7 @@ pub(crate) async fn worker_loop(
 
             Some(request) = receiver.recv() => {
                 tasks.spawn_local(
-                    process_request(Rc::clone(&worker), request)
+                    process_request(Rc::clone(&execution), request)
                 );
             }
 
@@ -335,8 +371,6 @@ pub(crate) async fn worker_loop(
             else => break,
         }
     }
-
-    // ----- Finish Active Requests
 
     while tasks.join_next().await.is_some() {}
 }

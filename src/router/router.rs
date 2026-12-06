@@ -11,7 +11,7 @@ use crate::{
     handler::ErasedHandler,
     middleware::{ErasedMiddleware, erase_middleware},
     openapi::{OpenApiConfig, OpenApiError, generate_openapi},
-    router::WorkerRouter,
+    router::{WorkerRouter, handle_request},
     types::{
         AppDataFactory, BoxBody, OnErrorHandler, OnRequest, OnRequestHandler, OnResponseHandler,
         Payload, SharedAppData,
@@ -109,7 +109,7 @@ impl RegisteredRoute {
 pub struct Router {
     /// Shared router configuration. Mutating builder methods obtain
     /// copy-on-write access through `Arc::make_mut`.
-    inner: Arc<RouterInner>,
+    pub(crate) inner: Arc<RouterInner>,
 }
 
 /// The complete configuration shared by router handles and worker routers.
@@ -153,6 +153,9 @@ pub(crate) struct RouterInner {
 
     /// Middleware wrapping the complete request-dispatch pipeline.
     pub(crate) middlewares: Vec<Box<dyn ErasedMiddleware>>,
+
+    /// Whether this router supports worker-local execution.
+    pub(crate) workers_enabled: bool,
 }
 
 impl Clone for RouterInner {
@@ -178,6 +181,7 @@ impl Clone for RouterInner {
                 .iter()
                 .map(|middleware| middleware.clone_box())
                 .collect(),
+            workers_enabled: self.workers_enabled,
         }
     }
 }
@@ -186,6 +190,7 @@ impl Default for Router {
     fn default() -> Self {
         let mut inner = RouterInner::default();
         inner.openapi_config = Some(OpenApiConfig::default());
+        inner.workers_enabled = true;
 
         Self {
             inner: Arc::new(inner),
@@ -245,17 +250,30 @@ impl Router {
     /// .run()
     /// .await
     /// ```
-    pub fn worker(&self) -> WorkerRouter {
+    pub fn worker(&self) -> Result<WorkerRouter, UnirouteError> {
+        if !self.inner.workers_enabled {
+            return Err(UnirouteError::WorkerExecutionDisabled);
+        }
+
         let mut app_data = Extensions::new();
 
         for factory in &self.inner.app_data_factories {
             factory(&mut app_data);
         }
 
-        WorkerRouter {
+        Ok(WorkerRouter {
             inner: Arc::clone(&self.inner),
             app_data: Rc::new(app_data),
-        }
+        })
+    }
+
+    /// Disables worker-local execution for this router.
+    ///
+    /// When disabled, requests should be handled directly through `Router::handle`.
+    /// Worker-local application data factories cannot be used in this mode.
+    pub fn disable_workers(mut self) -> Self {
+        Arc::make_mut(&mut self.inner).workers_enabled = false;
+        self
     }
 
     /// Processes an incoming request and returns its response, if handled.
@@ -268,7 +286,7 @@ impl Router {
         request: HttpRequest,
         payload: Payload,
     ) -> Result<Option<HttpResponse<BoxBody>>, UnirouteError> {
-        self.worker().handle(request, payload).await
+        handle_request(&self.inner, request, payload).await
     }
 
     // ----- Middleware
@@ -786,18 +804,22 @@ impl Router {
     /// let router = Router::new()
     ///     .app_data_factory(|| RefCell::new(0_usize));
     /// ```
-    pub fn app_data_factory<T, F>(mut self, factory: F) -> Self
+    pub fn app_data_factory<T, F>(mut self, factory: F) -> Result<Self, UnirouteError>
     where
         T: 'static,
         F: Fn() -> T + Send + Sync + 'static,
     {
+        if !self.inner.workers_enabled {
+            return Err(UnirouteError::WorkerExecutionDisabled);
+        }
+
         Arc::make_mut(&mut self.inner)
             .app_data_factories
             .push(Arc::new(move |extensions| {
                 extensions.insert(Rc::new(factory()));
             }));
 
-        self
+        Ok(self)
     }
 
     /// Returns a reference to shared application data of type `T`.
