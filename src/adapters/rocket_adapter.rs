@@ -1,5 +1,3 @@
-use std::thread;
-
 use bytes::Bytes;
 use http::{
     HeaderName, HeaderValue, Method, Version,
@@ -15,77 +13,84 @@ use rocket::{
 };
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWriteExt, DuplexStream},
-    runtime::Builder,
-    sync::{mpsc, oneshot},
-    task::LocalSet,
+    sync::mpsc,
 };
 
 use crate::{
     Router,
-    adapters::bridge::{
-        self, BODY_CHANNEL_CAPACITY, BodyFrame, REQUEST_QUEUE_CAPACITY, RequestMessage,
-    },
+    adapters::bridge::{self, BODY_CHANNEL_CAPACITY, BodyFrame, WorkerPool},
 };
 
 const BODY_BUFFER_SIZE: usize = 16 * 1024;
 const RESPONSE_BUFFER_SIZE: usize = 64 * 1024;
 
-#[derive(Clone)]
-struct BridgeHandler {
-    sender: mpsc::Sender<RequestMessage>,
-}
-
-// -------------------- Server
+// -------------------- Server --------------------
 
 /// Launches Rocket with Uniroute as a fallback for unmatched requests.
 ///
+/// Starts one Uniroute worker on a dedicated OS thread. This worker has
+/// its own current-thread Tokio runtime and `LocalSet`, allowing Uniroute
+/// handlers and middleware to use non-`Send` futures.
+///
+/// Rocket continues to use its own runtime and worker threads. Uniroute
+/// workers do not share Rocket's runtime threads.
+///
+/// Use [`serve_with_workers`] to configure multiple Uniroute workers.
+///
 /// Native Rocket routes retain precedence over the Uniroute fallback routes.
-/// Uniroute request processing runs on a dedicated local worker thread,
-/// allowing handlers and middleware to use non-`Send` futures and
-/// worker-local application data.
+pub async fn serve(rocket: Rocket<Build>, router: Router) -> Result<Rocket<Ignite>, rocket::Error> {
+    serve_with_workers(rocket, router, 1).await
+}
+
+/// Launches Rocket with Uniroute as a fallback for unmatched requests,
+/// using multiple Uniroute workers.
+///
+/// Each Uniroute worker runs on its own dedicated OS thread with its own
+/// current-thread Tokio runtime, `LocalSet`, and worker-local application
+/// data. This allows handlers and middleware to use non-`Send` futures.
+///
+/// Uniroute workers are independent of Rocket's runtime threads.
+/// Configuring Rocket's worker count does not change the number of
+/// Uniroute workers. The total number of execution threads therefore
+/// includes both Rocket's runtime threads and the Uniroute worker threads.
+///
+/// Requests reaching the Uniroute fallback are distributed across workers
+/// using round-robin scheduling. Native Rocket routes continue to be
+/// handled directly by Rocket on its runtime.
 ///
 /// Request bodies are read using Rocket's configured `bytes` data limit.
 /// Configure this limit through Rocket's normal `limits.bytes` setting.
-pub async fn serve(rocket: Rocket<Build>, router: Router) -> Result<Rocket<Ignite>, rocket::Error> {
-    // ----- Channels
-    let (sender, receiver) = mpsc::channel(REQUEST_QUEUE_CAPACITY);
-    let (shutdown_sender, shutdown_receiver) = oneshot::channel();
+///
+/// The worker count must be greater than zero.
+pub async fn serve_with_workers(
+    rocket: Rocket<Build>,
+    router: Router,
+    workers: usize,
+) -> Result<Rocket<Ignite>, rocket::Error> {
+    // ----- Worker Pool
+    let pool =
+        WorkerPool::new(router, workers).map_err(|error| rocket::error::ErrorKind::Io(error))?;
 
     // ----- Rocket Routes
-    let rocket = rocket.mount("/", fallback_routes(sender));
-
-    // ----- Uniroute Worker
-    let worker_thread = thread::spawn(move || {
-        let runtime = Builder::new_current_thread()
-            .build()
-            .expect("failed to create Uniroute worker runtime");
-
-        let worker = std::rc::Rc::new(router.worker());
-        let local = LocalSet::new();
-
-        local.block_on(
-            &runtime,
-            bridge::worker_loop(worker, receiver, Some(shutdown_receiver)),
-        );
-    });
+    let rocket = rocket.mount("/", fallback_routes(pool.bridge()));
 
     // ----- Start Rocket
     let result = rocket.launch().await;
 
-    // ----- Shutdown Worker
-    let _ = shutdown_sender.send(());
-
-    let _ = tokio::task::spawn_blocking(move || {
-        let _ = worker_thread.join();
-    })
-    .await;
+    // ----- Shutdown Workers
+    pool.shutdown().await;
 
     result
 }
 
-// -------------------- Rocket Handler
+// -------------------- Rocket Handler --------------------
 
-impl BridgeHandler {
+#[derive(Clone)]
+struct RocketHandler {
+    bridge: bridge::Bridge,
+}
+
+impl RocketHandler {
     async fn handle_request<'r>(&self, request: &'r Request<'_>, data: Data<'r>) -> Outcome<'r> {
         // ----- Request Parts
         let parts = match request_parts(request) {
@@ -96,20 +101,6 @@ impl BridgeHandler {
         // ----- Request Body Channel
         let (body_sender, body_receiver) = mpsc::channel(BODY_CHANNEL_CAPACITY);
 
-        // ----- Response Channel
-        let (response_sender, response_receiver) = oneshot::channel();
-
-        // ----- Forward Request
-        let incoming = RequestMessage {
-            parts,
-            body: body_receiver,
-            response: response_sender,
-        };
-
-        if self.sender.send(incoming).await.is_err() {
-            return Outcome::Error(Status::ServiceUnavailable);
-        }
-
         // ----- Request Body
         let limit = request.limits().get("bytes").unwrap_or(Limits::BYTES);
 
@@ -117,18 +108,19 @@ impl BridgeHandler {
         let pump = pump_request_body(body_stream, body_sender);
 
         tokio::pin!(pump);
-        tokio::pin!(response_receiver);
+
+        // ----- Forward Request
+        let response = self.bridge.send(parts, body_receiver);
+        tokio::pin!(response);
 
         let response = tokio::select! {
-            response = &mut response_receiver => response,
-            _ = &mut pump => response_receiver.await,
+            response = &mut response => response,
+            _ = &mut pump => response.await,
         };
 
         let response = match response {
-            Ok(Ok(response)) => response,
-            Ok(Err(_)) | Err(_) => {
-                return Outcome::Error(Status::InternalServerError);
-            }
+            Ok(response) => response,
+            Err(_) => return Outcome::Error(Status::InternalServerError),
         };
 
         // ----- Response Body
@@ -138,6 +130,7 @@ impl BridgeHandler {
 
         // ----- Rocket Response
         let mut builder = rocket::Response::build();
+
         builder.status(Status::new(response.parts.status.as_u16()));
 
         for (name, value) in response.parts.headers.iter() {
@@ -157,15 +150,14 @@ impl BridgeHandler {
 }
 
 #[rocket::async_trait]
-impl Handler for BridgeHandler {
+impl Handler for RocketHandler {
     async fn handle<'r>(&self, request: &'r Request<'_>, data: Data<'r>) -> Outcome<'r> {
         self.handle_request(request, data).await
     }
 }
 
-// -------------------- Fallback Routes
-
-fn fallback_routes(sender: mpsc::Sender<RequestMessage>) -> Vec<Route> {
+// -------------------- Fallback Routes --------------------
+fn fallback_routes(bridge: bridge::Bridge) -> Vec<Route> {
     let methods = [
         RocketMethod::Get,
         RocketMethod::Post,
@@ -184,8 +176,8 @@ fn fallback_routes(sender: mpsc::Sender<RequestMessage>) -> Vec<Route> {
             let mut route = Route::new(
                 method,
                 "/<path..>",
-                BridgeHandler {
-                    sender: sender.clone(),
+                RocketHandler {
+                    bridge: bridge.clone(),
                 },
             );
 
@@ -195,8 +187,7 @@ fn fallback_routes(sender: mpsc::Sender<RequestMessage>) -> Vec<Route> {
         .collect()
 }
 
-// -------------------- Request Conversion
-
+// -------------------- Request Conversion --------------------
 fn request_parts(request: &Request<'_>) -> Result<Parts, ()> {
     let method = Method::from_bytes(request.method().as_str().as_bytes()).map_err(|_| ())?;
 
@@ -220,8 +211,7 @@ fn request_parts(request: &Request<'_>) -> Result<Parts, ()> {
     Ok(parts)
 }
 
-// -------------------- Request Body
-
+// -------------------- Request Body --------------------
 async fn pump_request_body<R>(reader: R, sender: mpsc::Sender<BodyFrame>)
 where
     R: AsyncRead,
@@ -249,8 +239,7 @@ where
     }
 }
 
-// -------------------- Response Body
-
+// -------------------- Response Body --------------------
 async fn pump_response_body(mut receiver: mpsc::Receiver<BodyFrame>, mut writer: DuplexStream) {
     while let Some(frame) = receiver.recv().await {
         let Ok(frame) = frame else {
@@ -267,8 +256,7 @@ async fn pump_response_body(mut receiver: mpsc::Receiver<BodyFrame>, mut writer:
     }
 }
 
-// -------------------- Header Filtering
-
+// -------------------- Header Filtering --------------------
 fn is_hop_by_hop_header(name: &HeaderName) -> bool {
     name == CONNECTION
         || name == CONTENT_LENGTH

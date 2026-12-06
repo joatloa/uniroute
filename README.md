@@ -31,6 +31,7 @@ It separates request handling from the underlying server, allowing you to build 
   - [Axum](#axum)
   - [Rocket](#rocket)
   - [Adapter Architecture](#adapter-architecture)
+    - [Worker Threads](#worker-threads)
 - [Examples](#examples)
 - [Testing](#testing)
 - [Benchmarks](#benchmarks)
@@ -486,7 +487,9 @@ HttpServer::new(move || {
 })
 ```
 
-Initialize the worker router inside the server factory. This ensures worker-local application data is initialized independently for each Actix worker.
+Initialize the worker router inside the server factory. This creates a separate Uniroute worker for each Actix worker, with its own worker-local application data.
+
+Uniroute executes on Actix's existing worker threads. The adapter does not create a separate pool of Uniroute worker threads.
 
 Native Actix routes can be registered alongside the Uniroute default service.
 
@@ -513,7 +516,15 @@ async fn main() -> std::io::Result<()> {
 }
 ```
 
-The adapter manages the local task set required by Uniroute's worker. This allows Uniroute handlers and middleware to use non-`Send` futures and worker-local application data without requiring the application to manage a `LocalSet` itself.
+The adapter runs Uniroute workers on dedicated OS threads, each with its own current-thread Tokio runtime and `LocalSet`. This allows Uniroute handlers and middleware to use non-`Send` futures and worker-local application data without requiring the application to manage these execution contexts itself.
+
+By default, one Uniroute worker is started. Use `serve_with_workers` to configure multiple workers:
+
+```rust
+axum_adapter::serve_with_workers(listener, app, router, 4).await?;
+```
+
+Uniroute workers run independently of Axum's Tokio runtime threads. Increasing Axum's runtime thread count does not automatically increase the number of Uniroute workers.
 
 ### Rocket
 
@@ -535,7 +546,13 @@ async fn main() -> Result<(), rocket::Error> {
 }
 ```
 
-The adapter runs Uniroute's local worker on a dedicated thread. This allows Rocket to retain its normal asynchronous server lifecycle while Uniroute supports non-`Send` handlers, middleware, and worker-local state.
+The adapter runs Uniroute workers on dedicated OS threads, each with its own current-thread Tokio runtime and `LocalSet`. This allows Rocket to retain its normal asynchronous server lifecycle while Uniroute supports non-`Send` handlers, middleware, and worker-local state.
+
+By default, one Uniroute worker is started. Use `serve_with_workers` to configure multiple workers:
+
+```rust
+rocket_adapter::serve_with_workers(rocket, router, 4).await?;
+```
 
 Native Rocket routes take precedence over the Uniroute fallback routes.
 
@@ -546,6 +563,26 @@ Rocket request bodies are read using Rocket's configured `limits.bytes` setting.
 All adapters provide the same Uniroute routing and handler behavior while adapting the HTTP server integration.
 
 The adapters share the internal request-processing bridge where applicable, while keeping framework-specific request extraction, body streaming, response conversion, and server lifecycle management in their respective modules.
+
+### Worker Threads
+
+Uniroute supports worker-local execution to allow handlers and middleware to use non-`Send` futures and application data.
+
+The way workers are managed depends on the adapter:
+
+| Adapter | Thread management |
+|---|---|
+| Actix Web | Uses Actix's existing worker threads. |
+| Axum | Runs Uniroute workers on dedicated OS threads. |
+| Rocket | Runs Uniroute workers on dedicated OS threads. |
+
+For Axum and Rocket, each Uniroute worker has its own current-thread Tokio runtime, `LocalSet`, and worker-local application data. The number of Uniroute workers can be configured independently using `serve_with_workers`.
+
+For example, running Axum with eight Tokio runtime threads and four Uniroute workers results in eight Axum runtime threads plus four dedicated Uniroute worker threads.
+
+Configuring the backend's thread count does not automatically change the number of Uniroute workers.
+
+Shared application data registered with `app_data` remains shared across workers, while data registered with `app_data_factory` is initialized independently for each worker.</WritingBlock>
 
 ## Examples
 
