@@ -1,9 +1,6 @@
 use axum::Router as AxumRouter;
 use http::Method;
-use tokio::task::LocalSet;
 use uniroute::{Endpoint, Router, adapters::axum_adapter, extract::Json};
-
-// -------------------- Axum Adapter --------------------
 
 #[tokio::test]
 async fn axum_adapter_translates_request_and_response() {
@@ -22,25 +19,24 @@ async fn axum_adapter_translates_request_and_response() {
 
     let address = listener.local_addr().unwrap();
 
-    // ----- Execute request
-    LocalSet::new()
-        .run_until(async move {
-            tokio::task::spawn_local(async move {
-                axum_adapter::serve(listener, app, router).await.unwrap();
-            });
+    // ----- Start Server
+    let server = tokio::spawn(async move {
+        axum_adapter::serve(listener, app, router).await.unwrap();
+    });
 
-            let response = reqwest::get(format!("http://{address}/adapter"))
-                .await
-                .unwrap();
+    // ----- Execute Request
+    let response = reqwest::get(format!("http://{address}/adapter"))
+        .await
+        .unwrap();
 
-            let status = response.status();
-            let body = response.bytes().await.unwrap();
+    let status = response.status();
+    let body = response.bytes().await.unwrap();
 
-            // ----- Verify Response
-            assert_eq!(status, reqwest::StatusCode::OK);
-            assert_eq!(body.as_ref(), b"adapter works");
-        })
-        .await;
+    // ----- Verify Response
+    assert_eq!(status, reqwest::StatusCode::OK);
+    assert_eq!(body.as_ref(), b"adapter works");
+
+    server.abort();
 }
 
 #[tokio::test]
@@ -60,26 +56,25 @@ async fn axum_adapter_preserves_request_payload() {
 
     let address = listener.local_addr().unwrap();
 
-    // ----- Execute request
-    LocalSet::new()
-        .run_until(async move {
-            tokio::task::spawn_local(async move {
-                axum_adapter::serve(listener, app, router).await.unwrap();
-            });
+    // ----- Start Server
+    let server = tokio::spawn(async move {
+        axum_adapter::serve(listener, app, router).await.unwrap();
+    });
 
-            let response = reqwest::Client::new()
-                .post(format!("http://{address}/echo"))
-                .json(&serde_json::json!({"value": 5}))
-                .send()
-                .await
-                .unwrap();
+    // ----- Execute Request
+    let response = reqwest::Client::new()
+        .post(format!("http://{address}/echo"))
+        .json(&serde_json::json!({"value": 5}))
+        .send()
+        .await
+        .unwrap();
 
-            let status = response.status();
-            let body = response.bytes().await.unwrap();
+    let status = response.status();
+    let body = response.bytes().await.unwrap();
 
-            // ----- Verify Response
-            assert_eq!(status, reqwest::StatusCode::OK);
-            assert_eq!(body.as_ref(), br#"{"value":5}"#);
-        })
-        .await;
+    // ----- Verify Response
+    assert_eq!(status, reqwest::StatusCode::OK);
+    assert_eq!(body.as_ref(), br#"{"value":5}"#);
+
+    server.abort();
 }

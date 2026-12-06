@@ -6,16 +6,19 @@ use std::{
 use super::Extract;
 use crate::{error::UnirouteError, request::HttpRequest, types::Payload};
 
-/// An extractor for request extensions.
+/// Extracts a typed value from the request's extensions.
 ///
-/// Request extensions provide a way to store and retrieve typed data associated
-/// with an individual request.
+/// Request extensions store typed values associated with an individual
+/// request. They are useful for sharing request-specific information
+/// between middleware, hooks, and handlers.
 ///
-/// Extracting `Extension<T>` clones the stored value. Therefore, `T` must
-/// implement [`Clone`].
+/// `Extension<T>` retrieves a previously inserted value of type `T`.
+/// The value is cloned during extraction, so `T` must implement [`Clone`].
+/// Modifying the extracted value does not modify the value stored in the
+/// request extensions.
 ///
-/// `Extension<T>` implements [`Deref`] and [`DerefMut`], allowing direct access
-/// to the wrapped value.
+/// `Extension<T>` implements [`Deref`] and [`DerefMut`], allowing direct
+/// access to the wrapped value.
 ///
 /// # Example
 ///
@@ -32,8 +35,18 @@ use crate::{error::UnirouteError, request::HttpRequest, types::Payload};
 ///         format!("User ID: {}", user.id)
 ///     });
 /// ```
+///
+/// A value must be inserted into the request extensions before the handler
+/// runs. For example, middleware can insert request-specific data that
+/// a handler subsequently extracts.
+///
+/// # Errors
+///
+/// Extraction fails if no value of type `T` is present in the request
+/// extensions. The failure is returned as [`UnirouteError::Extractor`].
 pub struct Extension<T>(pub T);
 
+/// Provides shared access to the extracted extension value.
 impl<T> Deref for Extension<T> {
     type Target = T;
 
@@ -42,6 +55,7 @@ impl<T> Deref for Extension<T> {
     }
 }
 
+/// Provides mutable access to the extracted extension value.
 impl<T> DerefMut for Extension<T> {
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut self.0
@@ -50,9 +64,10 @@ impl<T> DerefMut for Extension<T> {
 
 // ----- Extract
 
+/// Retrieves and clones a value from the request extensions.
 impl<T> Extract for Extension<T>
 where
-    T: Clone + 'static,
+    T: Clone + Send + 'static,
 {
     type Error = UnirouteError;
     type Future = Ready<Result<Self, Self::Error>>;

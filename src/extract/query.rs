@@ -6,13 +6,16 @@ use std::{
 use super::Extract;
 use crate::{error::UnirouteError, request::HttpRequest, types::Payload};
 
-/// An extractor for URL query parameters.
+/// Extracts and deserializes URL query parameters.
 ///
-/// Query parameters are deserialized into `T` using [`serde_urlencoded`].
-/// The target type must implement [`serde::de::DeserializeOwned`].
+/// `Query<T>` reads the query string from the request URI and deserializes
+/// it into `T` using [`serde_urlencoded`].
 ///
-/// `Query<T>` implements [`Deref`] and [`DerefMut`], allowing direct
-/// access to the deserialized value.
+/// The target type must implement [`serde::de::DeserializeOwned`], allowing
+/// the extracted value to own its data rather than borrow from the request.
+///
+/// `Query<T>` implements [`Deref`] and [`DerefMut`], allowing direct access
+/// to the deserialized value.
 ///
 /// # Example
 ///
@@ -32,15 +35,21 @@ use crate::{error::UnirouteError, request::HttpRequest, types::Payload};
 ///     });
 /// ```
 ///
-/// For a request such as `/users?page=2&limit=10`, the query parameters
-/// are deserialized into the corresponding fields of `T`.
+/// For a request such as `/users?page=2&limit=10`, the query string is
+/// deserialized into the corresponding fields of `T`.
 ///
 /// # Errors
 ///
-/// Extraction fails if the query string cannot be deserialized into the
-/// target type.
+/// Extraction fails if the query string cannot be deserialized into `T`.
+/// These failures are returned as [`UnirouteError::Extractor`].
+///
+/// # Notes
+///
+/// This extractor reads only the query string from the request URI.
+/// It does not consume or inspect the request body.
 pub struct Query<T>(pub T);
 
+/// Provides shared access to the deserialized query parameters.
 impl<T> Deref for Query<T> {
     type Target = T;
 
@@ -49,6 +58,7 @@ impl<T> Deref for Query<T> {
     }
 }
 
+/// Provides mutable access to the deserialized query parameters.
 impl<T> DerefMut for Query<T> {
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut self.0
@@ -57,9 +67,10 @@ impl<T> DerefMut for Query<T> {
 
 // ----- Extract
 
+/// Deserializes the request query string into `Query<T>`.
 impl<T> Extract for Query<T>
 where
-    T: serde::de::DeserializeOwned,
+    T: serde::de::DeserializeOwned + Send,
 {
     type Error = UnirouteError;
     type Future = Ready<Result<Self, Self::Error>>;

@@ -13,6 +13,15 @@ use crate::{
     types::{BoxBody, OnRequestHandler, OnResponseHandler},
 };
 
+/// Processes an incoming request using the router's registered configuration.
+///
+/// Router-level middleware wraps the request-dispatch pipeline. If dispatch
+/// or middleware execution returns an error, the configured error handler is
+/// invoked when one is registered.
+///
+/// Returns `Ok(Some(response))` when request processing produces a response.
+/// If no error handler is configured, an error from the processing pipeline
+/// is returned as `Err`.
 pub(crate) async fn handle_request(
     inner: &RouterInner,
     request: HttpRequest,
@@ -72,27 +81,28 @@ pub(crate) async fn handle_request(
 /// Dispatches a request after router-level middleware has completed.
 ///
 /// This function owns the route table and hooks required to process the
-/// request, allowing it to be used as the terminal continuation of the
-/// router middleware pipeline.
+/// request, allowing it to be used as the terminal continuation of the router
+/// middleware pipeline.
 ///
 /// Request processing follows these steps:
 ///
 /// 1. Runs the optional on-request hook.
 /// 2. Returns immediately if the hook produces a response.
-/// 3. Matches the request path against the registered routes.
-/// 4. Returns a `404 Not Found` response if no path matches.
-/// 5. Returns a `405 Method Not Allowed` response, including the `Allow`
+/// 3. Resolves a matching built-in OpenAPI endpoint, if enabled.
+/// 4. Matches the request path against the registered routes.
+/// 5. Returns a `404 Not Found` response if no path matches.
+/// 6. Returns a `405 Method Not Allowed` response, including the `Allow`
 ///    header, if the path matches but the HTTP method is not registered.
-/// 6. Populates the request's route parameters.
-/// 7. Composes and executes the endpoint middleware chain.
-/// 8. Invokes the route handler and, after a successful handler response,
+/// 7. Populates the request's route parameters.
+/// 8. Composes and executes the endpoint middleware chain.
+/// 9. Invokes the route handler and, after a successful handler response,
 ///    runs the optional on-response hook.
 ///
-/// Endpoint middleware executes in registration order. The on-response
-/// hook runs before endpoint middleware processes the response on its way
-/// back through the chain.
+/// Endpoint middleware executes in registration order. The on-response hook
+/// runs immediately after the handler succeeds, before the response travels
+/// back through endpoint middleware.
 ///
-/// The returned response is subsequently passed back through router-level
+/// The resulting response is subsequently passed back through router-level
 /// middleware.
 async fn dispatch(
     routes: Arc<PathRouter<HashMap<Method, RegisteredRoute>>>,
@@ -177,8 +187,7 @@ async fn dispatch(
         Box::pin(async move {
             let response = handler.call(&request, &mut payload).await?;
 
-            // Preserve the existing on-response hook behavior:
-            // it runs only after a successful handler response.
+            // The on-response hook runs only after a successful handler response.
             match on_response {
                 Some(on_response) => on_response(response, request).await,
                 None => Ok(response),
@@ -192,7 +201,14 @@ async fn dispatch(
     next(request, payload).await
 }
 
-/// Resolves the built-in OpenAPI endpoints when the request targets one.
+/// Resolves a request targeting one of the configured built-in OpenAPI endpoints.
+///
+/// Returns `Ok(None)` when the request path does not match either configured
+/// OpenAPI path. Returns a response for matching paths, including a
+/// `405 Method Not Allowed` response when the request method is not `GET`.
+///
+/// The JSON endpoint returns the generated OpenAPI document. The reference
+/// endpoint returns an HTML page that loads Scalar and displays the document.
 fn openapi_response(
     config: &OpenApiConfig,
     operations: &[(String, Method, OpenApiMetadata)],
@@ -248,7 +264,9 @@ fn openapi_response(
 }
 
 /// Builds the HTML document hosting Scalar's API reference component.
-/// Builds the HTML document hosting Scalar's API reference component.
+///
+/// The generated page loads Scalar from its CDN and configures it to fetch
+/// the OpenAPI document from `spec_url`.
 fn scalar_reference_html(spec_url: &str) -> String {
     let spec_url =
         serde_json::to_string(spec_url).expect("Failed to serialize OpenAPI specification URL");

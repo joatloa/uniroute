@@ -7,12 +7,14 @@ use http::HeaderMap;
 
 use crate::{HttpRequest, error::UnirouteError, extract::Extract, types::Payload};
 
-/// Extracts the HTTP headers from an incoming request.
+/// Extracts the complete HTTP header map from an incoming request.
 ///
-/// `Headers` provides access to the request's complete header map.
+/// `Headers` provides access to all headers received with the request.
+/// The underlying [`HeaderMap`] is cloned during extraction, so changes
+/// made to the extracted map do not modify the original request headers.
 ///
-/// The header map is cloned during extraction. Modifying the extracted
-/// headers does not modify the original request headers.
+/// `Headers` implements [`Deref`] and [`AsRef<HeaderMap>`], allowing
+/// header values to be accessed using the standard `HeaderMap` API.
 ///
 /// # Example
 ///
@@ -29,9 +31,16 @@ use crate::{HttpRequest, error::UnirouteError, extract::Extract, types::Payload}
 ///             .to_string()
 ///     });
 /// ```
+///
+/// # Notes
+///
+/// The extracted headers are an owned clone of the request's header map.
+/// This makes it possible to retain or modify the extracted map without
+/// borrowing from the request.
 #[derive(Debug, Clone)]
 pub struct Headers(pub HeaderMap);
 
+/// Provides shared access to the extracted header map.
 impl Deref for Headers {
     type Target = HeaderMap;
 
@@ -40,6 +49,7 @@ impl Deref for Headers {
     }
 }
 
+/// Allows borrowing the underlying header map through [`AsRef`].
 impl AsRef<HeaderMap> for Headers {
     fn as_ref(&self) -> &HeaderMap {
         &self.0
@@ -48,6 +58,7 @@ impl AsRef<HeaderMap> for Headers {
 
 // ----- Extract
 
+/// Clones the request headers into a `Headers` value.
 impl Extract for Headers {
     type Error = UnirouteError;
     type Future = Ready<Result<Self, Self::Error>>;

@@ -1,35 +1,56 @@
 use std::{
     future::{Ready, ready},
     ops::Deref,
-    rc::Rc,
     sync::Arc,
 };
 
 use super::Extract;
 use crate::{error::UnirouteError, request::HttpRequest, types::Payload};
 
-// -------------------- Shared Data --------------------
+// -------------------- Application Data --------------------
 
-/// An extractor for application data shared across all workers.
+/// Extracts application data registered on a [`Router`](crate::Router).
 ///
-/// Shared application data is reference-counted using `Arc`.
+/// Application data is registered using [`Router::app_data`] and stored
+/// behind an [`Arc`]. This allows the same value to be shared across
+/// requests without copying the underlying application data.
+///
+/// `Data<T>` wraps an `Arc<T>` and implements [`Deref`], providing direct
+/// access to the stored value. Cloning `Data<T>` clones the `Arc`, not the
+/// underlying `T`.
+///
+/// The requested type must match the type registered with
+/// [`Router::app_data`].
 ///
 /// # Example
 ///
 /// ```
-/// use uniroute::{Endpoint, Router, extract::SharedData};
+/// use uniroute::{Endpoint, Router, extract::Data};
 ///
 /// let router = Router::new()
 ///     .app_data("shared configuration".to_string());
 ///
 /// let endpoint = Endpoint::path("/")
-///     .handler(|config: SharedData<String>| async move {
+///     .handler(|config: Data<String>| async move {
 ///         config.to_string()
 ///     });
 /// ```
-pub struct SharedData<T>(pub Arc<T>);
+///
+/// # Errors
+///
+/// Extraction fails if application data of type `T` has not been registered
+/// on the router. The failure is returned as
+/// [`UnirouteError::Extractor`].
+///
+/// # Thread safety
+///
+/// `T` must implement `Send + Sync + 'static`. These bounds allow the
+/// application data to be shared safely across requests and threads.
+#[derive(Clone)]
+pub struct Data<T>(pub Arc<T>);
 
-impl<T> Deref for SharedData<T> {
+/// Provides shared access to the application data.
+impl<T> Deref for Data<T> {
     type Target = T;
 
     fn deref(&self) -> &Self::Target {
@@ -37,7 +58,10 @@ impl<T> Deref for SharedData<T> {
     }
 }
 
-impl<T> Extract for SharedData<T>
+// ----- Extract
+
+/// Retrieves the registered application data from the request.
+impl<T> Extract for Data<T>
 where
     T: Send + Sync + 'static,
 {
@@ -45,57 +69,12 @@ where
     type Future = Ready<Result<Self, Self::Error>>;
 
     fn extract(req: &HttpRequest, _: &mut Payload) -> Self::Future {
-        ready(req.shared_data::<T>().map(Self).ok_or_else(|| {
+        let data = req.app_data_arc::<T>().map(Self).ok_or_else(|| {
             UnirouteError::Extractor(Box::new(std::io::Error::other(
-                "Shared application data not found",
+                "Application data not found",
             )))
-        }))
-    }
-}
+        });
 
-// -------------------- Worker Data --------------------
-
-/// An extractor for application data created separately for each worker.
-///
-/// Worker-local application data is reference-counted using `Rc`.
-///
-/// # Example
-///
-/// ```
-/// use std::cell::RefCell;
-/// use uniroute::{Endpoint, Router, extract::WorkerData};
-///
-/// let router = Router::new()
-///     .app_data_factory(|| RefCell::new(0_usize));
-///
-/// let endpoint = Endpoint::path("/")
-///     .handler(|counter: WorkerData<RefCell<usize>>| async move {
-///         *counter.borrow_mut() += 1;
-///         counter.borrow().to_string()
-///     });
-/// ```
-pub struct WorkerData<T>(pub Rc<T>);
-
-impl<T> Deref for WorkerData<T> {
-    type Target = T;
-
-    fn deref(&self) -> &Self::Target {
-        self.0.as_ref()
-    }
-}
-
-impl<T> Extract for WorkerData<T>
-where
-    T: 'static,
-{
-    type Error = UnirouteError;
-    type Future = Ready<Result<Self, Self::Error>>;
-
-    fn extract(req: &HttpRequest, _: &mut Payload) -> Self::Future {
-        ready(req.local_data::<T>().map(Self).ok_or_else(|| {
-            UnirouteError::Extractor(Box::new(std::io::Error::other(
-                "Local application data not found",
-            )))
-        }))
+        ready(data)
     }
 }

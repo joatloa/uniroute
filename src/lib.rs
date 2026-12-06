@@ -7,13 +7,14 @@
 //! response hooks, centralized error handling, and OpenAPI document
 //! generation.
 //!
-//! Uniroute separates application configuration from request processing.
-//! A [`Router`] stores shared route configuration and can be converted into
-//! a [`WorkerRouter`](crate::router::WorkerRouter) for use by a server worker. Each worker gets its own
-//! application-data factories while sharing configured application data.
+//! Uniroute separates application configuration from the HTTP server
+//! backend. A [`Router`] stores the application's route configuration,
+//! shared application data, middleware, and hooks, and processes incoming
+//! requests independently of the server framework.
 //!
-//! The framework can be integrated with different HTTP server backends
-//! through its adapters.
+//! The framework integrates with different HTTP server backends through
+//! its adapters. This allows the same Uniroute routes and handlers to be
+//! used with supported HTTP server frameworks.
 //!
 //! # Example
 //!
@@ -27,16 +28,12 @@
 //!             .handler(|| async { "Hello, world!".to_string() })
 //!     )
 //!     .unwrap();
-//!
-//! let worker = router.worker();
 //! ```
 //!
 //! # Main components
 //!
-//! - [`Router`] configures the application, registers endpoints, and manages
-//!   request processing.
-//! - [`WorkerRouter`](crate::router::WorkerRouter) processes incoming requests using the shared router
-//!   configuration and worker-local application data.
+//! - [`Router`] registers endpoints, stores application configuration,
+//!   and dispatches incoming requests.
 //! - [`Endpoint`] describes a route, its HTTP methods, handler, middleware,
 //!   and optional OpenAPI metadata.
 //! - [`Handler`] represents a supported asynchronous request handler.
@@ -47,13 +44,15 @@
 //! - [`HttpResponse`] and [`ToResponse`] provide response construction and
 //!   conversion.
 //! - [`Next`] allows middleware to continue request processing.
+//! - [`Extensions`] stores type-indexed application and request-scoped data.
+//! - [`Payload`] represents an incoming request body.
 //!
 //! # Application configuration
 //!
 //! A router can be configured with:
 //!
 //! - Endpoints and their supported HTTP methods.
-//! - Shared application data and worker-local application-data factories.
+//! - Shared application data.
 //! - Router-level and endpoint-level middleware.
 //! - Request, response, and error hooks.
 //! - OpenAPI metadata and built-in documentation routes.
@@ -61,7 +60,9 @@
 //! # Adapters
 //!
 //! The [`adapters`] module contains integrations with supported HTTP server
-//! frameworks.
+//! frameworks. Each adapter connects a server framework to Uniroute's
+//! request-processing pipeline while allowing the server framework to
+//! handle its own server lifecycle and runtime configuration.
 //!
 //! # OpenAPI
 //!

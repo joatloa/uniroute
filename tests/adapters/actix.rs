@@ -2,8 +2,6 @@ use actix_web::{App, http::StatusCode, test, web};
 use http::Method;
 use uniroute::{Endpoint, Router, adapters::actix_adapter, extract::Json};
 
-// -------------------- Actix Adapter --------------------
-
 #[actix_web::test]
 async fn actix_adapter_translates_request_and_response() {
     // ----- Setup
@@ -15,16 +13,14 @@ async fn actix_adapter_translates_request_and_response() {
         )
         .unwrap();
 
-    let worker = web::Data::new(router.worker());
-
     let app = test::init_service(
         App::new()
-            .app_data(worker)
+            .app_data(web::Data::new(router))
             .default_service(web::to(actix_adapter::handler)),
     )
     .await;
 
-    // ----- Execute request
+    // ----- Execute Request
     let response =
         test::call_service(&app, test::TestRequest::get().uri("/adapter").to_request()).await;
 
@@ -44,26 +40,24 @@ async fn actix_adapter_preserves_request_payload() {
         )
         .unwrap();
 
-    let worker = web::Data::new(router.worker());
-
     let app = test::init_service(
         App::new()
-            .app_data(worker)
+            .app_data(web::Data::new(router))
             .default_service(web::to(actix_adapter::handler)),
     )
     .await;
 
-    // ----- Execute request
+    // ----- Execute Request
     let response = test::call_service(
         &app,
         test::TestRequest::post()
             .uri("/echo")
-            .set_json(serde_json::json!({"value":5}))
+            .set_json(serde_json::json!({"value": 5}))
             .to_request(),
     )
     .await;
 
     // ----- Verify Response
     assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(test::read_body(response).await.as_ref(), b"{\"value\":5}");
+    assert_eq!(test::read_body(response).await.as_ref(), br#"{"value":5}"#);
 }

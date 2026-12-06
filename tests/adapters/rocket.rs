@@ -4,8 +4,6 @@ use http::Method;
 use serde_json::{Value, json};
 use uniroute::{Endpoint, Router, adapters::rocket_adapter, extract::Json};
 
-// -------------------- Rocket Adapter --------------------
-
 async fn execute_request(
     router: Router,
     method: reqwest::Method,

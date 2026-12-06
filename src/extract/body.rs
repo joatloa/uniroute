@@ -1,4 +1,5 @@
 use std::{
+    future::Future,
     ops::{Deref, DerefMut},
     pin::Pin,
 };
@@ -8,14 +9,18 @@ use bytes::Bytes;
 use super::Extract;
 use crate::{error::UnirouteError, request::HttpRequest, types::Payload};
 
-/// An extractor that deserializes a JSON request body.
+/// An extractor that reads and deserializes a JSON request body.
 ///
-/// The request body is consumed and deserialized into `T` using
-/// [`serde_json`]. The target type must implement
-/// [`serde::de::DeserializeOwned`].
+/// `Json<T>` consumes the request payload and deserializes its contents into
+/// `T` using [`serde_json`]. The target type must implement
+/// [`serde::de::DeserializeOwned`] so that the extracted value does not
+/// borrow from the request body.
 ///
-/// `Json<T>` implements [`Deref`] and [`DerefMut`], allowing direct access
-/// to the deserialized value.
+/// The request payload is consumed during extraction. The extractor replaces
+/// it with an empty payload before reading the original body.
+///
+/// `Json<T>` implements [`Deref`] and [`DerefMut`], allowing the extracted
+/// value to be accessed and modified directly through the wrapper.
 ///
 /// # Example
 ///
@@ -36,11 +41,17 @@ use crate::{error::UnirouteError, request::HttpRequest, types::Payload};
 ///
 /// # Errors
 ///
-/// Extraction fails if the request body cannot be read or contains invalid
-/// JSON. These errors are returned as [`UnirouteError::Extractor`] or the
-/// corresponding body error.
+/// Extraction returns an error if:
+///
+/// - Reading the request body fails.
+/// - The request body contains invalid JSON.
+/// - The JSON value cannot be deserialized into `T`.
+///
+/// Body-reading errors are propagated through [`UnirouteError`]. JSON
+/// deserialization errors are wrapped in [`UnirouteError::Extractor`].
 pub struct Json<T>(pub T);
 
+/// Provides shared access to the deserialized JSON value.
 impl<T> Deref for Json<T> {
     type Target = T;
 
@@ -49,6 +60,7 @@ impl<T> Deref for Json<T> {
     }
 }
 
+/// Provides mutable access to the deserialized JSON value.
 impl<T> DerefMut for Json<T> {
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut self.0
@@ -57,12 +69,13 @@ impl<T> DerefMut for Json<T> {
 
 // ----- Extract
 
+/// Reads the request body and deserializes it into `Json<T>`.
 impl<T> Extract for Json<T>
 where
-    T: serde::de::DeserializeOwned + 'static,
+    T: serde::de::DeserializeOwned + Send + 'static,
 {
     type Error = UnirouteError;
-    type Future = Pin<Box<dyn Future<Output = Result<Self, Self::Error>>>>;
+    type Future = Pin<Box<dyn Future<Output = Result<Self, Self::Error>> + Send>>;
 
     fn extract(_: &HttpRequest, payload: &mut Payload) -> Self::Future {
         use http_body_util::BodyExt;

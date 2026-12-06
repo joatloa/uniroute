@@ -1,17 +1,37 @@
-use std::{collections::HashMap, rc::Rc, sync::Arc};
+//! Actix Web integration.
+//!
+//! This adapter forwards requests handled by Actix to a [`Router`] and
+//! converts the resulting Uniroute responses back into Actix responses.
+//!
+//! Register [`handler`] as an Actix service handler, typically through
+//! `App::default_service`, and provide the router using [`web::Data`].
+//!
+//! # Request body handling
+//!
+//! Actix's incoming payload is not `Send`. The adapter therefore reads the
+//! payload into an owned buffer before constructing Uniroute's `Send`-
+//! compatible [`Payload`].
+//!
+//! # Application data
+//!
+//! The router's application data is shared with each [`HttpRequest`].
+//! Handlers can access registered values through the [`Data`](crate::extract::Data)
+//! extractor.
+
+use std::collections::HashMap;
 
 use actix_web::{
     HttpRequest as ActixHttpRequest, HttpResponse as ActixHttpResponse,
     error::ErrorInternalServerError, web,
 };
-use futures_util::StreamExt;
+use bytes::BytesMut;
+use futures_util::{StreamExt, stream};
 use http_body::Frame;
 use http_body_util::{BodyExt, StreamBody};
 
 use crate::{
-    Extensions, HttpRequest, HttpResponse, Router,
+    HttpRequest, HttpResponse, Router,
     error::UnirouteError,
-    router::WorkerRouter,
     types::{BoxBody, Payload},
 };
 
@@ -19,8 +39,8 @@ use crate::{
 
 /// Converts an Actix HTTP version into the corresponding `http` crate version.
 ///
-/// HTTP versions supported by both libraries are mapped directly.
-/// Versions without a corresponding mapping fall back to HTTP/1.1.
+/// Versions supported by both libraries are mapped directly. Versions
+/// without a corresponding mapping fall back to HTTP/1.1.
 fn from_actix_version(version: actix_web::http::Version) -> http::Version {
     match version {
         actix_web::http::Version::HTTP_09 => http::Version::HTTP_09,
@@ -35,16 +55,10 @@ fn from_actix_version(version: actix_web::http::Version) -> http::Version {
 
 /// Converts an Actix request and payload into Uniroute request components.
 ///
-/// The request method, URI, HTTP version, and headers are copied into
-/// an `http::request::Parts` value. The incoming Actix payload is converted
-/// into a streaming [`Payload`].
-///
-/// Payload chunks are wrapped as HTTP body data frames. Errors produced
-/// by the Actix payload stream are converted into [`UnirouteError::Body`].
-///
-/// Returns an error if the request method, URI, or headers cannot be
-/// represented by the corresponding `http` crate types.
-fn into_request(
+/// Request metadata is copied into `http::request::Parts`. The incoming
+/// payload is fully consumed and buffered so the resulting Uniroute
+/// [`Payload`] satisfies its `Send` requirement.
+async fn into_request(
     request: ActixHttpRequest,
     payload: web::Payload,
 ) -> crate::error::Result<(http::request::Parts, Payload)> {
@@ -77,25 +91,31 @@ fn into_request(
 
     let (parts, _) = builder.body(())?.into_parts();
 
-    let payload = payload.into_inner().map(|chunk| {
-        chunk
-            .map(Frame::data)
-            .map_err(|err| UnirouteError::Body(Box::new(err)))
-    });
+    // Actix's payload is not Send, so consume it before creating
+    // Uniroute's Send-compatible payload.
+    let mut actix_payload = payload.into_inner();
+    let mut body = BytesMut::new();
 
-    Ok((parts, Box::pin(StreamBody::new(payload))))
+    while let Some(chunk) = actix_payload.next().await {
+        let chunk = chunk.map_err(|err| UnirouteError::Body(Box::new(err)))?;
+        body.extend_from_slice(&chunk);
+    }
+
+    let body = body.freeze();
+
+    let payload: Payload = Box::pin(StreamBody::new(stream::once(async move {
+        Ok::<_, UnirouteError>(Frame::data(body))
+    })));
+
+    Ok((parts, payload))
 }
 
 // ----- Response Conversion
 
 /// Converts a Uniroute response into an Actix response.
 ///
-/// The status code and headers are copied to the Actix response builder.
-/// The Uniroute response body is converted into a data stream that Actix
-/// can send to the client.
-///
-/// Errors produced while streaming the response body are converted into
-/// Actix internal server errors.
+/// The response status and headers are copied, and the Uniroute response
+/// body is exposed to Actix as a streaming response body.
 fn into_actix_response(response: HttpResponse<BoxBody>) -> actix_web::Result<ActixHttpResponse> {
     let (parts, body) = response.into_inner().into_parts();
 
@@ -117,26 +137,26 @@ fn into_actix_response(response: HttpResponse<BoxBody>) -> actix_web::Result<Act
 
 // ----- Actix Handler
 
-/// Handles an incoming Actix request using a worker-local Uniroute router.
+/// Handles an incoming Actix request using a Uniroute router.
 ///
-/// This function acts as the entry point between Actix Web and Uniroute:
+/// The router executes directly within the existing Actix request-handling
+/// flow; the adapter does not create a separate Uniroute worker pool.
 ///
-/// 1. Converts the Actix request and payload into Uniroute types.
-/// 2. Constructs an [`HttpRequest`] using the worker's application data.
-/// 3. Passes the request through [`WorkerRouter::handle`].
-/// 4. Converts the Uniroute response back into an Actix response.
+/// The router's application data is shared with the constructed
+/// [`HttpRequest`] and can be accessed by handlers through
+/// [`Data`](crate::extract::Data).
 ///
-/// Errors during request conversion, Uniroute request processing, or
-/// response conversion are mapped to Actix internal server errors.
+/// Register this function as an Actix service handler and provide the
+/// router through [`web::Data`].
 ///
-/// Register this function as an Actix service handler and provide a
-/// [`WorkerRouter`] through [`web::Data`].
+/// If Uniroute does not match the request, the handler returns an Actix
+/// `404 Not Found` response.
 ///
 /// # Example
 ///
 /// ```ignore
 /// use actix_web::{web, App, HttpServer};
-/// use uniroute::{Endpoint, Router, Method, adapters::actix};
+/// use uniroute::{Endpoint, Router, Method, adapters::actix_adapter};
 ///
 /// let router = Router::new()
 ///     .endpoint(
@@ -146,68 +166,27 @@ fn into_actix_response(response: HttpResponse<BoxBody>) -> actix_web::Result<Act
 ///     )
 ///     .unwrap();
 ///
-/// HttpServer::new(move || {
-///     let worker = web::Data::new(router.worker());
+/// let router = web::Data::new(router);
 ///
+/// HttpServer::new(move || {
 ///     App::new()
-///         .app_data(worker)
-///         .default_service(web::to(actix::handler))
+///         .app_data(router.clone())
+///         .default_service(web::to(actix_adapter::handler))
 /// })
 /// .bind(("127.0.0.1", 8080))?
 /// .run()
 /// .await
 /// ```
 pub async fn handler(
-    router: web::Data<WorkerRouter>,
-    request: ActixHttpRequest,
-    payload: web::Payload,
-) -> actix_web::Result<ActixHttpResponse> {
-    let (parts, payload) = into_request(request, payload).map_err(ErrorInternalServerError)?;
-
-    let request = HttpRequest::new(
-        parts,
-        router.shared_app_data(),
-        router.app_data(),
-        std::collections::HashMap::new(),
-    );
-
-    match router
-        .handle(request, payload)
-        .await
-        .map_err(ErrorInternalServerError)?
-    {
-        Some(response) => into_actix_response(response),
-        None => Ok(ActixHttpResponse::NotFound().finish()),
-    }
-}
-
-/// Handles an incoming Actix request using the router directly.
-///
-/// This handler is intended for routers configured with
-/// [`Router::disable_workers`]. It executes on the existing Actix worker
-/// thread and does not initialize a `WorkerRouter`.
-///
-/// Shared application data remains available through `SharedData<T>`.
-/// Worker-local application data is not available.
-pub async fn direct_handler(
     router: web::Data<Router>,
     request: ActixHttpRequest,
     payload: web::Payload,
 ) -> actix_web::Result<ActixHttpResponse> {
-    if !router.inner.workers_enabled {
-        return Err(ErrorInternalServerError(
-            UnirouteError::WorkerExecutionDisabled,
-        ));
-    }
+    let (parts, payload) = into_request(request, payload)
+        .await
+        .map_err(ErrorInternalServerError)?;
 
-    let (parts, payload) = into_request(request, payload).map_err(ErrorInternalServerError)?;
-
-    let request = HttpRequest::new(
-        parts,
-        Arc::clone(&router.inner.shared_app_data),
-        Rc::new(Extensions::new()),
-        HashMap::new(),
-    );
+    let request = HttpRequest::new(parts, router.inner.app_data.clone(), HashMap::new());
 
     match router
         .handle(request, payload)

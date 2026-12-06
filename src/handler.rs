@@ -1,3 +1,14 @@
+//! Handler traits and internal adapters for executing endpoint handlers.
+//!
+//! Uniroute handlers are asynchronous functions that receive arguments
+//! through the [`Extract`] trait and return values that can be converted
+//! into HTTP responses through [`ToResponse`].
+//!
+//! The [`Handler`] trait provides a common interface for supported
+//! function signatures. Internally, handlers are adapted into an erased
+//! representation so endpoints with different handler types can be stored
+//! and executed by the router.
+
 use std::{future::Future, pin::Pin};
 
 use bytes::Bytes;
@@ -13,22 +24,31 @@ use crate::{
 
 /// A boxed future returned by an erased handler.
 ///
-/// The future resolves to either an HTTP response with a type-erased body
-/// or a [`UnirouteError`].
+/// The future resolves to either an [`HttpResponse`] with a type-erased
+/// [`BoxBody`] or a [`UnirouteError`].
+///
+/// The future is pinned and `Send` so it can be used by Uniroute's
+/// asynchronous request-processing pipeline.
 pub(crate) type HandlerFuture<'a> =
-    Pin<Box<dyn Future<Output = Result<HttpResponse<BoxBody>, UnirouteError>> + 'a>>;
+    Pin<Box<dyn Future<Output = Result<HttpResponse<BoxBody>, UnirouteError>> + Send + 'a>>;
 
 /// Defines how a handler receives its arguments and produces an output.
 ///
-/// A handler is any cloneable function that accepts a tuple of arguments
-/// and returns a future. The arguments are typically request extractors
+/// A handler is a cloneable function that accepts a tuple of arguments
+/// and returns a future. Its arguments are typically request extractors
 /// implementing [`Extract`].
 ///
-/// Uniroute implements this trait for asynchronous functions with
-/// zero to twelve arguments.
+/// Uniroute implements this trait for asynchronous functions accepting
+/// between zero and twelve arguments. The arguments are supplied as a
+/// tuple when [`call`](Self::call) is invoked.
+///
+/// Handler functions must be `Clone + 'static`, and their returned futures
+/// must implement `Send`.
 ///
 /// This trait is primarily used internally to adapt handler functions
-/// into the request-processing pipeline.
+/// into the request-processing pipeline. In normal application code,
+/// handlers are usually registered through an endpoint rather than
+/// invoking this trait directly.
 ///
 /// # Example
 ///
@@ -40,15 +60,27 @@ pub(crate) type HandlerFuture<'a> =
 /// }
 ///
 /// // The function implements Handler<(String,)>.
+/// fn assert_handler<F: Handler<(String,)>>(_: F) {}
+///
+/// assert_handler(greet);
 /// ```
 pub trait Handler<Args>: Clone + 'static {
     /// The value produced when the handler's future completes.
+    ///
+    /// This value is subsequently converted into an HTTP response through
+    /// [`ToResponse`].
     type Output;
 
     /// The future returned by the handler.
-    type Future: Future<Output = Self::Output>;
+    ///
+    /// The future must implement `Send` so it can be used by Uniroute's
+    /// asynchronous request-processing pipeline.
+    type Future: Future<Output = Self::Output> + Send;
 
     /// Calls the handler with the supplied arguments.
+    ///
+    /// The arguments are passed as a tuple matching the handler's
+    /// function signature.
     fn call(&self, args: Args) -> Self::Future;
 }
 
@@ -59,7 +91,7 @@ macro_rules! factory_tuple {
         impl<Func, Fut, $($param,)*> Handler<($($param,)*)> for Func
         where
             Func: Fn($($param),*) -> Fut + Clone + 'static,
-            Fut: Future,
+            Fut: Future + Send,
         {
             type Output = Fut::Output;
             type Future = Fut;
@@ -92,26 +124,38 @@ factory_tuple! { A B C D E F G H I J K L }
 /// An object-safe representation of a request handler.
 ///
 /// This trait allows handlers with different concrete function and
-/// argument types to be stored and called through a common interface.
+/// argument types to be stored and invoked through a common interface.
 ///
 /// It is used internally by the router and is not part of the public API.
 pub(crate) trait ErasedHandler: Send + Sync {
     /// Extracts the handler arguments and invokes the handler.
     ///
-    /// The returned future borrows the handler, request, and payload
-    /// for the duration of request processing.
+    /// The returned future borrows the handler, request, and mutable
+    /// payload for the duration of request processing.
+    ///
+    /// Extraction failures and handler execution failures are represented
+    /// by [`UnirouteError`].
     fn call<'a>(&'a self, req: &'a HttpRequest, payload: &'a mut Payload) -> HandlerFuture<'a>;
 
     /// Creates a boxed clone of this handler.
+    ///
+    /// This allows erased handlers to be cloned without knowing their
+    /// concrete types.
     fn clone_box(&self) -> Box<dyn ErasedHandler>;
 }
 
 /// Adapts a typed handler into the erased handler interface.
 ///
-/// The adapter stores the original handler and the type of its extracted
-/// arguments. It connects the handler to the request-processing pipeline
-/// by extracting its arguments, invoking it, and converting its output
-/// into a type-erased HTTP response.
+/// The adapter stores the original handler and uses its argument type
+/// to determine which extractors must run before invocation.
+///
+/// When called, the adapter:
+///
+/// 1. Extracts the handler's arguments from the request and payload.
+/// 2. Invokes the original handler with the extracted arguments.
+/// 3. Converts the handler's output into an HTTP response using
+///    [`ToResponse`].
+/// 4. Erases the concrete response body type into [`BoxBody`].
 ///
 /// This type is used internally when registering endpoints.
 pub(crate) struct HandlerAdapter<F, Args> {
@@ -124,6 +168,9 @@ where
     F: Clone + Send + Sync + 'static,
 {
     /// Creates an adapter around the supplied handler.
+    ///
+    /// The argument type is recorded through [`std::marker::PhantomData`]
+    /// and does not require storing an instance of the argument type.
     pub fn new(handler: F) -> Self {
         Self {
             handler,
@@ -135,11 +182,11 @@ where
 impl<F, Args, R> ErasedHandler for HandlerAdapter<F, Args>
 where
     F: Handler<Args> + Send + Sync,
-    Args: Extract + 'static,
+    Args: Extract + Send + 'static,
     Args::Error: Into<UnirouteError>,
     R: ToResponse + 'static,
     F: Handler<Args, Output = R>,
-    R::Body: Body<Data = Bytes> + 'static,
+    R::Body: Body<Data = Bytes> + Send + 'static,
     <R::Body as Body>::Error: Into<UnirouteError>,
 {
     /// Extracts the handler arguments, invokes the handler, and converts
@@ -164,6 +211,9 @@ where
     }
 
     /// Creates a boxed clone of this adapter.
+    ///
+    /// The underlying handler is cloned, while the argument type marker
+    /// is recreated.
     fn clone_box(&self) -> Box<dyn ErasedHandler> {
         Box::new(Self {
             handler: self.handler.clone(),

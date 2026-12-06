@@ -110,11 +110,9 @@ fn spawn_actix_adapter_server() -> SocketAddr {
     // ----- Server
     thread::spawn(move || {
         let server = HttpServer::new(move || {
-            let worker = web::Data::new(router.worker());
-
             App::new()
                 .route("/ready", web::get().to(|| async { "ready" }))
-                .app_data(worker)
+                .app_data(web::Data::new(router.clone()))
                 .default_service(web::to(actix_adapter::handler))
         })
         .workers(2)

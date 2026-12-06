@@ -1,3 +1,106 @@
+//! Request extractors.
+//!
+//! This module provides the [`Extract`] trait and the built-in extractors
+//! used to obtain typed values from an incoming HTTP request.
+//!
+//! Extractors are declared as handler arguments. Uniroute invokes them
+//! before calling the handler and supplies the extracted values as the
+//! handler's arguments.
+//!
+//! Each extractor receives a reference to the [`HttpRequest`](crate::HttpRequest)
+//! and mutable access to the request [`Payload`](crate::types::Payload).
+//! The mutable payload allows body extractors to consume the request body,
+//! while metadata extractors can leave it untouched.
+//!
+//! # Built-in extractors
+//!
+//! - [`Data`] extracts application data registered on the router.
+//! - [`Extension`] extracts a cloned value from request extensions.
+//! - [`Headers`] extracts a clone of the request headers.
+//! - [`Json`] reads and deserializes a JSON request body.
+//! - [`Path`] deserializes route path parameters.
+//! - [`Query`] deserializes URL query parameters.
+//!
+//! The following types can also be extracted directly:
+//!
+//! - [`HttpRequest`](crate::HttpRequest), for access to the complete request.
+//! - [`Method`](http::Method), for the request's HTTP method.
+//! - [`http::Uri`], for the request URI.
+//! - `()`, for handlers that do not require arguments.
+//!
+//! Standard [`Option`] and [`Result`] wrappers can be used to change how
+//! extraction failures are handled. Tuples of extractors can be used to
+//! supply multiple handler arguments.
+//!
+//! # Using extractors
+//!
+//! A handler can declare one extractor as its argument:
+//!
+//! ```
+//! use uniroute::{Endpoint, extract::Path};
+//!
+//! let endpoint = Endpoint::path("/users/{id}")
+//!     .handler(|path: Path<u64>| async move {
+//!         format!("User ID: {}", *path)
+//!     });
+//! ```
+//!
+//! Multiple extractors can be combined into a tuple:
+//!
+//! ```
+//! use serde::Deserialize;
+//! use uniroute::{Endpoint, extract::{Json, Path, Query}};
+//!
+//! #[derive(Deserialize)]
+//! struct Pagination {
+//!     page: u32,
+//! }
+//!
+//! #[derive(Deserialize)]
+//! struct UpdateUser {
+//!     name: String,
+//! }
+//!
+//! let endpoint = Endpoint::path("/users/{id}")
+//!     .handler(
+//!         |(path, query, body): (
+//!             Path<u64>,
+//!             Query<Pagination>,
+//!             Json<UpdateUser>,
+//!         )| async move {
+//!             format!(
+//!                 "Updating user {} on page {}: {}",
+//!                 *path,
+//!                 query.page,
+//!                 body.name
+//!             )
+//!         },
+//!     );
+//! ```
+//!
+//! # Handling extraction failures
+//!
+//! By default, an extraction failure is returned from the extractor and
+//! propagated through request handling.
+//!
+//! Wrapping an extractor in [`Option`] changes this behavior: a successful
+//! extraction becomes `Some(value)`, while a failed extraction becomes
+//! `None`. The original extraction error is discarded.
+//!
+//! Wrapping an extractor in [`Result`] preserves the extraction outcome:
+//! successful extraction becomes `Ok(value)`, and a failed extraction
+//! becomes `Err(error)`. The error must be convertible into the selected
+//! error type.
+//!
+//! # Implementing custom extractors
+//!
+//! Implement [`Extract`] to make an application-specific type available
+//! as a handler argument. The implementation defines the error type,
+//! extraction future, and logic for obtaining the value from the request.
+//!
+//! The extraction future must be `Send`, allowing extracted handler
+//! arguments to be used by Uniroute's asynchronous handler pipeline.
+
 mod body;
 mod data;
 mod extension;
@@ -6,7 +109,7 @@ mod path;
 mod query;
 
 pub use body::Json;
-pub use data::{SharedData, WorkerData};
+pub use data::Data;
 pub use extension::Extension;
 pub use headers::Headers;
 pub use path::Path;
@@ -25,11 +128,16 @@ use pin_project_lite::pin_project;
 
 use crate::{UnirouteError, request::HttpRequest, types::Payload};
 
-/// Extracts typed values from an HTTP request.
+/// Extracts a typed value from an HTTP request.
 ///
-/// Extractors are used as handler arguments. Each extractor receives a
-/// reference to the request and mutable access to the request payload,
-/// and returns a future resolving to the extracted value.
+/// Extractors are used as handler arguments. Uniroute invokes each
+/// extractor before calling the handler and supplies the resulting values
+/// as the handler's arguments.
+///
+/// An extractor receives:
+///
+/// - A shared reference to the [`HttpRequest`].
+/// - Mutable access to the request [`Payload`].
 ///
 /// The payload is mutable because some extractors, such as [`Json`],
 /// consume the request body. Extractors that only access request metadata
@@ -37,71 +145,58 @@ use crate::{UnirouteError, request::HttpRequest, types::Payload};
 ///
 /// Implement this trait to create custom extractors.
 ///
-/// # Examples
+/// # Associated types
 ///
-/// A handler can use multiple extractors by declaring them as a tuple:
+/// - [`Error`](Self::Error) is the error returned when extraction fails.
+/// - [`Future`](Self::Future) is the asynchronous computation that produces
+///   the extracted value.
+///
+/// The extraction future must implement `Send`, so it can be used by
+/// Uniroute's asynchronous handler pipeline.
+///
+/// # Example
+///
+/// A custom extractor can read a value from the request and return it
+/// immediately:
 ///
 /// ```
-/// use uniroute::{Endpoint, extract::{Json, Path, Query}};
-/// use serde::Deserialize;
+/// use std::future::{Ready, ready};
 ///
-/// #[derive(Deserialize)]
-/// struct UserPath {
-///     id: u64,
+/// use uniroute::{
+///     HttpRequest,
+///     UnirouteError,
+///     extract::Extract,
+///     types::Payload,
+/// };
+///
+/// struct RequestPath(String);
+///
+/// impl Extract for RequestPath {
+///     type Error = UnirouteError;
+///     type Future = Ready<Result<Self, Self::Error>>;
+///
+///     fn extract(
+///         request: &HttpRequest,
+///         _: &mut Payload,
+///     ) -> Self::Future {
+///         ready(Ok(Self(request.path().to_string())))
+///     }
 /// }
-///
-/// #[derive(Deserialize)]
-/// struct Pagination {
-///     page: u32,
-/// }
-///
-/// #[derive(Deserialize)]
-/// struct UpdateUser {
-///     name: String,
-/// }
-///
-/// let endpoint = Endpoint::path("/users/{id}")
-///     .handler(
-///         |(path, query, body): (
-///             Path<UserPath>,
-///             Query<Pagination>,
-///             Json<UpdateUser>,
-///         )| async move {
-///             format!(
-///                 "Updating user {} on page {}: {}",
-///                 path.id,
-///                 query.page,
-///                 body.name
-///             )
-///         },
-///     );
 /// ```
 ///
-/// # Implementations
+/// # Tuple extraction
 ///
-/// Uniroute provides extractors for:
-///
-/// - [`SharedData`] - application data shared across workers.
-/// - [`WorkerData`] - application data owned by a single worker.
-/// - [`Extension`] - request-specific extension data.
-/// - [`Headers`] - HTTP request headers.
-/// - [`Json`] - JSON request bodies.
-/// - [`Path`] - route path parameters.
-/// - [`Query`] - URL query parameters.
-/// - [`Method`] - HTTP request method.
-/// - [`http::Uri`] - request URI.
-/// - [`HttpRequest`] - the incoming HTTP request.
-/// - `()` - no arguments.
-///
-/// Standard [`Option`] and [`Result`] wrappers are also supported.
-///
-/// Tuples of extractors are supported up to twelve elements.
+/// Tuples allow multiple extractors to be declared as a single handler
+/// argument. Uniroute supports tuples containing up to twelve extractors.
 pub trait Extract: Sized {
     /// The error returned when extraction fails.
     type Error;
 
     /// The future returned by the extractor.
-    type Future: Future<Output = Result<Self, Self::Error>>;
+    ///
+    /// The future must be `Send` so it can participate in Uniroute's
+    /// asynchronous request-handling pipeline.
+    type Future: Future<Output = Result<Self, Self::Error>> + Send;
 
     /// Extracts a value from the given request and payload.
     ///
@@ -113,12 +208,13 @@ pub trait Extract: Sized {
 
 // ----- Option
 
-/// Extracts an optional value.
+/// Converts extraction success or failure into an optional value.
 ///
-/// If the inner extractor succeeds, the result is `Some(value)`.
-/// If it fails, the result is `None`.
+/// - Successful extraction produces `Some(value)`.
+/// - Failed extraction produces `None`.
 ///
-/// Extraction errors are intentionally discarded.
+/// The original extraction error is discarded. Use [`Result<T, E>`]
+/// when the handler needs to inspect or handle the extraction error.
 impl<T> Extract for Option<T>
 where
     T: Extract,
@@ -135,12 +231,16 @@ where
 
 pin_project! {
     /// Future returned by the [`Option<T>`] extractor.
+    ///
+    /// Resolves to `Some(value)` when the inner extractor succeeds and
+    /// `None` when it fails.
     pub struct OptionFuture<F> {
         #[pin]
         future: F,
     }
 }
 
+/// Polls the inner extractor and converts its result into an `Option`.
 impl<F, T, E> Future for OptionFuture<F>
 where
     F: Future<Output = Result<T, E>>,
@@ -160,14 +260,19 @@ where
 
 // ----- Result
 
-/// Extracts a value while preserving extraction errors.
+/// Preserves the result of an inner extractor.
 ///
-/// If the inner extractor succeeds, the result is `Ok(value)`.
-/// If it fails, the error is converted into `E` and returned as `Err(error)`.
+/// - Successful extraction produces `Ok(value)`.
+/// - Failed extraction produces `Err(error)`.
+///
+/// The inner error is converted into `E` using [`Into`]. The outer
+/// extraction itself is infallible because the extraction outcome is
+/// represented by the returned `Result<T, E>` value.
 impl<T, E> Extract for Result<T, E>
 where
     T: Extract,
     T::Error: Into<E>,
+    E: Send,
 {
     type Error = Infallible;
     type Future = ResultFuture<T::Future, E>;
@@ -182,6 +287,9 @@ where
 
 pin_project! {
     /// Future returned by the [`Result<T, E>`] extractor.
+    ///
+    /// Resolves to an outer successful extraction containing the inner
+    /// extraction result.
     pub struct ResultFuture<F, E> {
         #[pin]
         future: F,
@@ -189,6 +297,7 @@ pin_project! {
     }
 }
 
+/// Polls the inner extractor and converts its error into `E`.
 impl<F, T, E, InnerError> Future for ResultFuture<F, E>
 where
     F: Future<Output = Result<T, InnerError>>,
@@ -208,7 +317,10 @@ where
 
 // ----- HttpRequest
 
-/// Extracts the HTTP request.
+/// Extracts a clone of the incoming [`HttpRequest`].
+///
+/// Since `HttpRequest` is a shared request handle, cloning it does not
+/// duplicate the underlying request data.
 impl Extract for HttpRequest {
     type Error = Infallible;
     type Future = Ready<Result<Self, Self::Error>>;
@@ -220,7 +332,9 @@ impl Extract for HttpRequest {
 
 // ----- Method
 
-/// Extracts the HTTP method of the request.
+/// Extracts the HTTP method used by the incoming request.
+///
+/// The method is cloned from the request metadata.
 impl Extract for Method {
     type Error = Infallible;
     type Future = Ready<Result<Self, Self::Error>>;
@@ -232,7 +346,9 @@ impl Extract for Method {
 
 // ----- URI
 
-/// Extracts the URI of the request.
+/// Extracts the request URI.
+///
+/// The URI is cloned from the request metadata.
 impl Extract for http::Uri {
     type Error = Infallible;
     type Future = Ready<Result<Self, Self::Error>>;
@@ -244,9 +360,10 @@ impl Extract for http::Uri {
 
 // ----- Unit
 
-/// Extracts the unit type.
+/// Extracts the unit value.
 ///
-/// This allows handlers that don't require any arguments.
+/// This implementation allows handlers with no arguments to use the
+/// extractor interface.
 impl Extract for () {
     type Error = Infallible;
     type Future = Ready<Result<Self, Self::Error>>;
@@ -259,16 +376,24 @@ impl Extract for () {
 // -------------------- Implementations - Tuples --------------------
 
 pin_project! {
+    /// Internal state of a tuple extractor's individual extraction future.
+    ///
+    /// Each tuple element transitions from `Future` to `Done` as its
+    /// extraction completes. Once the tuple has been assembled, the state
+    /// is replaced with `Empty`.
     #[project = ExtractProj]
     #[project_replace = ExtractReplaceProj]
     enum ExtractFuture<Fut, Output> {
+        /// The extractor is still being polled.
         Future {
             #[pin]
             fut: Fut,
         },
+        /// The extractor has completed successfully.
         Done {
             output: Output,
         },
+        /// The result has been moved out of the state.
         Empty,
     }
 }
@@ -278,9 +403,14 @@ pin_project! {
 mod tuple_extract {
     use super::*;
 
+    /// Generates tuple extractor implementations for a given arity.
+    ///
+    /// Each generated extractor starts the component extractors using the
+    /// same request and mutable payload, then polls their futures and
+    /// assembles their successful outputs into a tuple.
     macro_rules! tuple_extract {
         ($fut:ident; $($T:ident),+) => {
-            impl<$($T: Extract + 'static),+> Extract for ($($T,)+)
+            impl<$($T: Extract + Send + 'static),+> Extract for ($($T,)+)
             where
                 $(
                     $T::Error: Into<UnirouteError>,
@@ -304,6 +434,7 @@ mod tuple_extract {
             }
 
             pin_project! {
+                /// Future used to extract every element of a tuple.
                 pub struct $fut<$($T: Extract),+> {
                     $(
                         #[pin]
@@ -312,7 +443,7 @@ mod tuple_extract {
                 }
             }
 
-            impl<$($T: Extract),+> Future for $fut<$($T),+>
+            impl<$($T: Extract + Send),+> Future for $fut<$($T),+>
             where
                 $(
                     $T::Error: Into<UnirouteError>,

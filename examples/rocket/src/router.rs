@@ -21,8 +21,7 @@ pub fn create_router() -> Router {
             app_name: "Uniroute Todo API".to_string(),
             version: "0.1.0".to_string(),
         })
-        // A separate TodoStore instance is created for each worker.
-        .app_data_factory(|| TodoStore {
+        .app_data(|| TodoStore {
             todos: vec![
                 models::Todo {
                     id: 1,
@@ -41,7 +40,6 @@ pub fn create_router() -> Router {
                 },
             ],
         })
-        .unwrap()
         // Router middleware wraps the entire dispatch pipeline.
         .middleware(middleware::logger)
         .middleware(middleware::response_header)

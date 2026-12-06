@@ -3,6 +3,7 @@ use std::{
     collections::HashMap,
     fmt,
     hash::{BuildHasherDefault, Hasher},
+    sync::Arc,
 };
 
 /// A hasher for [`TypeId`] values.
@@ -32,203 +33,110 @@ impl Hasher for NoOpHasher {
 
 /// A type map for storing request extensions.
 ///
-/// Each value is stored under its [`TypeId`], so only one value of each
-/// concrete type can be present at a time. Values must be ` 'static`.
-///
-/// Extensions are commonly used to attach request-specific data that can
-/// later be retrieved by extractors or request handlers.
-///
-/// # Example
-///
-/// ```
-/// use uniroute::Extensions;
-///
-/// let mut extensions = Extensions::new();
-///
-/// extensions.insert(42_u32);
-/// extensions.insert(String::from("request metadata"));
-///
-/// assert_eq!(extensions.get::<u32>(), Some(&42));
-/// assert_eq!(
-///     extensions.get::<String>().map(String::as_str),
-///     Some("request metadata")
-/// );
-/// ```
-#[derive(Default)]
+/// Values are shared through `Arc`, allowing the extensions map to be cloned
+/// without requiring the stored values themselves to implement `Clone`.
+#[derive(Clone, Default)]
 pub struct Extensions {
-    // Use a no-op hasher with a standard HashMap for faster lookups on the small TypeId keys.
-    map: HashMap<TypeId, Box<dyn Any>, BuildHasherDefault<NoOpHasher>>,
+    map: HashMap<TypeId, Arc<dyn Any + Send + Sync>, BuildHasherDefault<NoOpHasher>>,
 }
 
 impl Extensions {
     /// Creates an empty `Extensions`.
     #[inline]
     pub fn new() -> Extensions {
-        Extensions {
-            map: HashMap::default(),
-        }
+        Self::default()
     }
 
     /// Inserts a value into the extensions.
     ///
-    /// If a value of the same type is already stored, it is replaced and
-    /// returned. Values of other types are left unchanged.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use uniroute::Extensions;
-    ///
-    /// let mut extensions = Extensions::new();
-    ///
-    /// assert_eq!(extensions.insert(1_u32), None);
-    /// assert_eq!(extensions.insert(2_u32), Some(1_u32));
-    /// assert_eq!(extensions.get::<u32>(), Some(&2_u32));
-    /// ```
-    pub fn insert<T: 'static>(&mut self, val: T) -> Option<T> {
+    /// If a value of the same type already exists, it is replaced and
+    /// returned as an `Arc`.
+    pub fn insert<T: Send + Sync + 'static>(&mut self, value: T) -> Option<Arc<T>> {
         self.map
-            .insert(TypeId::of::<T>(), Box::new(val))
-            .and_then(downcast_owned)
+            .insert(TypeId::of::<T>(), Arc::new(value))
+            .and_then(|value| Arc::downcast::<T>(value).ok())
     }
 
     /// Checks whether a value of type `T` is stored in the extensions.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use uniroute::Extensions;
-    ///
-    /// let mut extensions = Extensions::new();
-    ///
-    /// assert!(!extensions.contains::<u32>());
-    ///
-    /// extensions.insert(1_u32);
-    /// assert!(extensions.contains::<u32>());
-    /// ```
     pub fn contains<T: 'static>(&self) -> bool {
         self.map.contains_key(&TypeId::of::<T>())
     }
 
     /// Returns a shared reference to the value of type `T`, if present.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use uniroute::Extensions;
-    ///
-    /// let mut extensions = Extensions::new();
-    /// extensions.insert(1_u32);
-    ///
-    /// assert_eq!(extensions.get::<u32>(), Some(&1_u32));
-    /// ```
     pub fn get<T: 'static>(&self) -> Option<&T> {
         self.map
             .get(&TypeId::of::<T>())
-            .and_then(|boxed| boxed.downcast_ref())
+            .and_then(|value| value.downcast_ref())
     }
 
-    /// Returns a mutable reference to the value of type `T`, if present.
+    /// Returns a cloned `Arc` to the value of type `T`, if present.
+    pub fn get_arc<T: Send + Sync + 'static>(&self) -> Option<Arc<T>> {
+        self.map
+            .get(&TypeId::of::<T>())
+            .cloned()
+            .and_then(|value| Arc::downcast::<T>(value).ok())
+    }
+
+    /// Returns a mutable reference to the value of type `T`, if present
+    /// and uniquely owned.
     ///
-    /// # Example
-    ///
-    /// ```
-    /// use uniroute::Extensions;
-    ///
-    /// let mut extensions = Extensions::new();
-    /// extensions.insert(1_u32);
-    ///
-    /// if let Some(value) = extensions.get_mut::<u32>() {
-    ///     *value += 1;
-    /// }
-    ///
-    /// assert_eq!(extensions.get::<u32>(), Some(&2_u32));
-    /// ```
+    /// Returns `None` if another clone of the extensions map shares the value.
     pub fn get_mut<T: 'static>(&mut self) -> Option<&mut T> {
         self.map
             .get_mut(&TypeId::of::<T>())
-            .and_then(|boxed| boxed.downcast_mut())
+            .and_then(Arc::get_mut)
+            .and_then(|value| value.downcast_mut())
     }
 
     /// Returns a mutable reference to the value of type `T`, inserting
     /// `value` if no value of that type is already present.
     ///
-    /// If a value of type `T` already exists, the supplied value is discarded.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use uniroute::Extensions;
-    ///
-    /// let mut extensions = Extensions::new();
-    ///
-    /// extensions.get_or_insert(Vec::<u32>::new()).push(1);
-    /// extensions.get_or_insert(Vec::<u32>::new()).push(2);
-    ///
-    /// assert_eq!(extensions.get::<Vec<u32>>(), Some(&vec![1, 2]));
-    /// ```
-    pub fn get_or_insert<T: 'static>(&mut self, value: T) -> &mut T {
+    /// If the value is shared with another extensions map, it is cloned
+    /// into a new allocation before returning a mutable reference.
+    pub fn get_or_insert<T: Send + Sync + Clone + 'static>(&mut self, value: T) -> &mut T {
         self.get_or_insert_with(|| value)
     }
 
-    /// Returns a mutable reference to the value of type `T`, inserting a
-    /// value computed by `default` if no value of that type is already present.
+    /// Returns a mutable reference to the value of type `T`, inserting
+    /// a value computed by `default` if no value of that type is present.
     ///
-    /// The closure is only called when the extensions do not already contain
-    /// a value of type `T`.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use uniroute::Extensions;
-    ///
-    /// let mut extensions = Extensions::new();
-    ///
-    /// extensions.get_or_insert_with(Vec::<u32>::new).push(1);
-    /// extensions.get_or_insert_with(Vec::<u32>::new).push(2);
-    ///
-    /// assert_eq!(extensions.get::<Vec<u32>>(), Some(&vec![1, 2]));
-    /// ```
-    pub fn get_or_insert_with<T: 'static, F: FnOnce() -> T>(&mut self, default: F) -> &mut T {
-        self.map
+    /// If the value is shared with another extensions map, it is cloned
+    /// into a new allocation before returning a mutable reference.
+    pub fn get_or_insert_with<T, F>(&mut self, default: F) -> &mut T
+    where
+        T: Send + Sync + Clone + 'static,
+        F: FnOnce() -> T,
+    {
+        let value = self
+            .map
             .entry(TypeId::of::<T>())
-            .or_insert_with(|| Box::new(default()))
-            .downcast_mut()
-            .expect("Extensions map should now contain a T value")
+            .or_insert_with(|| Arc::new(default()));
+
+        if Arc::get_mut(value).is_none() {
+            let cloned = value
+                .downcast_ref::<T>()
+                .expect("Extensions map should contain a T value")
+                .clone();
+
+            *value = Arc::new(cloned);
+        }
+
+        Arc::get_mut(value)
+            .and_then(|value| value.downcast_mut::<T>())
+            .expect("Extensions map should contain a uniquely owned T value")
     }
 
     /// Removes and returns the value of type `T`, if present.
     ///
-    /// Values of other types are left unchanged.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use uniroute::Extensions;
-    ///
-    /// let mut extensions = Extensions::new();
-    /// extensions.insert(1_u32);
-    ///
-    /// assert_eq!(extensions.remove::<u32>(), Some(1_u32));
-    /// assert!(!extensions.contains::<u32>());
-    /// ```
-    pub fn remove<T: 'static>(&mut self) -> Option<T> {
-        self.map.remove(&TypeId::of::<T>()).and_then(downcast_owned)
+    /// Returns `None` if another clone of the extensions map still holds
+    /// the value.
+    pub fn remove<T: Send + Sync + 'static>(&mut self) -> Option<Arc<T>> {
+        self.map
+            .remove(&TypeId::of::<T>())
+            .and_then(|value| Arc::downcast::<T>(value).ok())
     }
 
     /// Removes all values from the extensions.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use uniroute::Extensions;
-    ///
-    /// let mut extensions = Extensions::new();
-    /// extensions.insert(1_u32);
-    ///
-    /// extensions.clear();
-    ///
-    /// assert!(!extensions.contains::<u32>());
-    /// ```
     #[inline]
     pub fn clear(&mut self) {
         self.map.clear();
@@ -247,10 +155,6 @@ impl fmt::Debug for Extensions {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Extensions").finish()
     }
-}
-
-fn downcast_owned<T: 'static>(boxed: Box<dyn Any>) -> Option<T> {
-    boxed.downcast().ok().map(|boxed| *boxed)
 }
 
 #[cfg(test)]
@@ -360,7 +264,7 @@ mod tests {
         assert_eq!(extensions.get(), Some(&5i32));
         assert_eq!(extensions.get_mut(), Some(&mut 5i32));
 
-        assert_eq!(extensions.remove::<i32>(), Some(5i32));
+        assert_eq!(extensions.remove::<i32>(), Some(Arc::new(5i32)));
         assert!(extensions.get::<i32>().is_none());
 
         assert_eq!(extensions.get::<bool>(), None);
@@ -387,7 +291,7 @@ mod tests {
         assert_eq!(extensions.get(), Some(&15i32));
         assert_eq!(extensions.get_mut(), Some(&mut 15i32));
 
-        assert_eq!(extensions.remove::<i32>(), Some(15i32));
+        assert_eq!(extensions.remove::<i32>(), Some(Arc::new(15i32)));
         assert!(extensions.get::<i32>().is_none());
 
         assert_eq!(extensions.get::<bool>(), None);

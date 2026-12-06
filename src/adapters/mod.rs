@@ -1,14 +1,18 @@
 //! Integrations with external HTTP server frameworks.
 //!
 //! Adapters translate framework-specific requests and responses into
-//! Uniroute's backend-independent types.
+//! Uniroute's backend-independent types, allowing a [`Router`](crate::Router)
+//! to be used with different HTTP server implementations.
 //!
 //! Each adapter is available behind its corresponding Cargo feature.
-
-// ---------- Shared Bridge
-
-#[cfg(any(feature = "axum", feature = "rocket"))]
-mod bridge;
+//!
+//! # Available adapters
+//!
+//! - [`actix_adapter`]: Integration with Actix Web, enabled by the `actix`
+//!   feature.
+//! - [`axum_adapter`]: Integration with Axum, enabled by the `axum` feature.
+//! - [`rocket_adapter`]: Integration with Rocket, enabled by the `rocket`
+//!   feature.
 
 // ---------- Actix Web
 

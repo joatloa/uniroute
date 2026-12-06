@@ -1,13 +1,34 @@
+//! Error types used throughout Uniroute.
+//!
+//! This module provides a common error type for failures encountered while
+//! building responses, processing request and response bodies, executing
+//! handlers, and extracting handler arguments.
+
 use std::convert::Infallible;
 
 /// The error type used throughout Uniroute.
 ///
-/// This enum represents errors that can occur while building HTTP
-/// responses, processing request and response bodies, serializing or
-/// deserializing data, executing handlers, and extracting handler arguments.
+/// `UnirouteError` provides a common representation for errors originating
+/// from HTTP operations, body processing, serialization, deserialization,
+/// handler execution, and extraction.
 ///
-/// Errors originating from other libraries or user-defined code can be
-/// stored as boxed source errors.
+/// Errors originating from external libraries or user-defined code can be
+/// stored as boxed source errors. This preserves the underlying error so
+/// callers can inspect its source through the standard error interface.
+///
+/// # Variants
+///
+/// - [`Http`](Self::Http): An error from the `http` crate.
+/// - [`Body`](Self::Body): An error encountered while processing an HTTP body.
+/// - [`Serialization`](Self::Serialization): An error encountered while
+///   serializing data.
+/// - [`Deserialization`](Self::Deserialization): An error encountered while
+///   deserializing data.
+/// - [`User`](Self::User): An error originating from user-provided code.
+/// - [`Handler`](Self::Handler): An error returned during handler execution.
+/// - [`Extractor`](Self::Extractor): An error encountered while extracting
+///   a handler argument.
+/// - [`Internal`](Self::Internal): An internal framework error.
 ///
 /// # Example
 ///
@@ -24,40 +45,52 @@ use std::convert::Infallible;
 pub enum UnirouteError {
     /// An error originating from the `http` crate.
     ///
-    /// This variant is automatically created when an `http::Error`
-    /// is converted into `UnirouteError`.
+    /// This variant is created automatically when an `http::Error` is
+    /// converted into `UnirouteError`.
     #[error("HTTP error: {0}")]
     Http(#[from] http::Error),
 
     /// An error encountered while reading or processing an HTTP body.
+    ///
+    /// The original error is retained as the source.
     #[error("body error: {0}")]
     Body(#[source] BoxError),
 
     /// An error encountered while serializing data.
+    ///
+    /// The original error is retained as the source.
     #[error("serialization error: {0}")]
     Serialization(#[source] BoxError),
 
     /// An error encountered while deserializing data.
+    ///
+    /// The original error is retained as the source.
     #[error("deserialization error: {0}")]
     Deserialization(#[source] BoxError),
 
     /// An error originating from user-provided code.
+    ///
+    /// This variant can be used to wrap application-specific errors.
     #[error("user error: {0}")]
     User(#[source] BoxError),
 
     /// An error encountered while executing a request handler.
+    ///
+    /// The original handler error is retained as the source.
     #[error("handler error: {0}")]
     Handler(#[source] BoxError),
 
     /// An error encountered while extracting a handler argument.
+    ///
+    /// This can occur when request data cannot be parsed, deserialized,
+    /// or retrieved from the request or application context.
     #[error("extractor error: {0}")]
     Extractor(#[source] BoxError),
 
-    /// An error indicating that worker execution is disabled for this router.
-    #[error("worker execution is disabled for this router")]
-    WorkerExecutionDisabled,
-
     /// An internal error encountered during framework processing.
+    ///
+    /// This variant is intended for errors that do not fit into a more
+    /// specific category. The original error is retained as the source.
     #[error("internal error: {0}")]
     Internal(#[source] BoxError),
 }
@@ -65,9 +98,10 @@ pub enum UnirouteError {
 impl From<Infallible> for UnirouteError {
     /// Converts an uninhabited value into `UnirouteError`.
     ///
-    /// This conversion is exhaustive because `Infallible` has no possible
-    /// values. It allows infallible operations to participate in APIs
-    /// that use `UnirouteError` as their error type.
+    /// Since [`Infallible`] has no possible values, this conversion is
+    /// exhaustive without requiring a runtime error-handling path.
+    /// It allows infallible operations to participate in APIs that use
+    /// `UnirouteError` as their error type.
     fn from(value: Infallible) -> Self {
         match value {}
     }
@@ -77,13 +111,30 @@ impl From<Infallible> for UnirouteError {
 ///
 /// This alias is useful for functions that can fail with any error
 /// represented by Uniroute's central error enum.
+///
+/// # Example
+///
+/// ```
+/// use uniroute::Result;
+///
+/// fn validate(value: &str) -> Result<()> {
+///     if value.is_empty() {
+///         return Err(uniroute::UnirouteError::User(
+///             "Value cannot be empty".into(),
+///         ));
+///     }
+///
+///     Ok(())
+/// }
+/// ```
 pub type Result<T> = std::result::Result<T, UnirouteError>;
 
 /// A boxed, thread-safe error type.
 ///
 /// This alias allows errors from different libraries and user-defined
-/// code to be stored behind a common error type.
+/// code to be stored behind a common error type without requiring their
+/// concrete types to be known by the caller.
 ///
-/// The `Send + Sync` bounds allow boxed errors to be used in contexts
-/// where values may cross thread boundaries.
+/// The `Send + Sync` bounds allow boxed errors to be used in Uniroute's
+/// thread-safe asynchronous processing pipeline.
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;

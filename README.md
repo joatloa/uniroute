@@ -18,8 +18,6 @@ It separates request handling from the underlying server, allowing you to build 
   - [Path Parameters](#path-parameters)
   - [Query Parameters](#query-parameters)
 - [Application Data](#application-data)
-  - [Shared Data](#shared-data)
-  - [Worker-Local Data](#worker-local-data)
 - [Middleware](#middleware)
 - [Request and Response Hooks](#request-and-response-hooks)
 - [OpenAPI](#openapi)
@@ -31,10 +29,8 @@ It separates request handling from the underlying server, allowing you to build 
   - [Axum](#axum)
   - [Rocket](#rocket)
   - [Adapter Architecture](#adapter-architecture)
-    - [Worker Threads](#worker-threads)
 - [Examples](#examples)
-- [Testing](#testing)
-- [Benchmarks](#benchmarks)
+- [Performance](#performance)
 - [License](#license)
 
 ## Features
@@ -45,7 +41,7 @@ It separates request handling from the underlying server, allowing you to build 
 - **Extractors** — deserialize JSON bodies, path parameters, and query parameters, and access headers, extensions, and application data.
 - **Middleware** — compose router-level and endpoint-level middleware.
 - **Request and response hooks** — run logic around request dispatch and response handling.
-- **Application data** — share state across workers or create independent worker-local state.
+- **Shared application data** — store application state in an `Arc`-backed container accessible across requests and router clones.
 - **Centralized error handling** — configure a handler for errors returned by the request pipeline.
 - **OpenAPI generation** — generate OpenAPI documents from endpoint metadata and Utoipa definitions.
 - **API reference** — serve an interactive API reference using Scalar.
@@ -111,18 +107,9 @@ use actix_web::{web, App, HttpServer};
 use uniroute::{
     adapters::actix_adapter,
     Endpoint,
-    HttpResponse,
     Method,
     Router,
 };
-
-async fn hello() -> HttpResponse {
-    HttpResponse::Ok()
-        .json(&serde_json::json!({
-            "message": "Hello from Uniroute!"
-        }))
-        .unwrap()
-}
 
 #[actix_web::main]
 async fn main() -> std::io::Result<()> {
@@ -130,15 +117,13 @@ async fn main() -> std::io::Result<()> {
         .endpoint(
             Endpoint::path("/")
                 .method(Method::GET)
-                .handler(hello),
+                .handler(|| async { "Hello from Uniroute!" }),
         )
         .unwrap();
 
     HttpServer::new(move || {
-        let router = web::Data::new(router.worker());
-
         App::new()
-            .app_data(router)
+            .app_data(web::Data::new(router.clone()))
             .default_service(web::route().to(actix_adapter::handler))
     })
     .bind(("127.0.0.1", 8080))?
@@ -196,10 +181,10 @@ The router validates endpoint registration and reports errors such as duplicate 
 Handlers are asynchronous functions that receive their arguments through Uniroute's extractor system.
 
 ```rust
-use uniroute::{HttpResponse, SharedData};
+use uniroute::{extract::Data, HttpResponse};
 
 async fn get_application_name(
-    name: SharedData<String>,
+    name: Data<String>,
 ) -> HttpResponse {
     HttpResponse::Ok()
         .json(&serde_json::json!({
@@ -222,10 +207,9 @@ Uniroute provides extractors for common request data.
 | `Query<T>` | Deserializes query parameters. |
 | `Headers` | Provides access to request headers. |
 | `Extension<T>` | Extracts a typed request extension. |
-| `SharedData<T>` | Extracts application data shared across workers. |
-| `WorkerData<T>` | Extracts application data owned by a single worker. |
+| `Data<T>` | Extracts shared application data. |
 | `Method` | Extracts the HTTP method. |
-| `http::Uri` | Extracts the request URI. |
+| `Uri` | Extracts the request URI. |
 | `HttpRequest` | Provides access to the request. |
 | `()` | Represents an empty extraction. |
 
@@ -291,58 +275,34 @@ async fn list_users(
 
 ## Application Data
 
-Uniroute supports two kinds of application data.
+Uniroute supports shared application data registered directly on the router.
 
-### Shared Data
+Application data is stored in an `Arc`-backed container, allowing values to be shared across requests and router clones without cloning the underlying data.
 
-Shared data is stored behind `Arc` and can be accessed by all workers.
-
-Register it with `app_data`:
+Register application data with `app_data`:
 
 ```rust
 let router = Router::new()
     .app_data("Application configuration".to_string());
 ```
 
-Extract it using `SharedData<T>`:
+Extract it using `Data<T>`:
 
 ```rust
-use uniroute::SharedData;
+use uniroute::extract::Data;
 
 async fn handler(
-    config: SharedData<String>,
+    config: Data<String>,
 ) {
     println!("{config}");
 }
 ```
 
-### Worker-Local Data
+`Data<T>` provides access to the stored value through dereferencing and shares ownership through an `Arc<T>`.
 
-Worker-local data is stored behind `Rc`. Each worker receives its own instance, which means the data does not need to implement `Send` or `Sync`.
+The registered type must implement `Send + Sync + 'static`.
 
-Register it with `app_data_factory`:
-
-```rust
-use std::cell::RefCell;
-
-let router = Router::new()
-    .app_data_factory(|| RefCell::new(0_usize));
-```
-
-Extract it using `WorkerData<T>`:
-
-```rust
-use std::cell::RefCell;
-use uniroute::WorkerData;
-
-async fn handler(
-    counter: WorkerData<RefCell<usize>>,
-) {
-    *counter.borrow_mut() += 1;
-}
-```
-
-Factories are executed when a worker router is initialized, providing independent state for each worker.
+Router clones share the same application data as long as they refer to the same underlying router configuration.
 
 ## Middleware
 
@@ -479,19 +439,15 @@ use actix_web::{web, App, HttpServer};
 use uniroute::adapters::actix_adapter;
 
 HttpServer::new(move || {
-    let worker = web::Data::new(router.worker());
-
     App::new()
-        .app_data(worker)
+        .app_data(web::Data::new(router.clone()))
         .default_service(web::route().to(actix_adapter::handler))
 })
 ```
 
-Initialize the worker router inside the server factory. This creates a separate Uniroute worker for each Actix worker, with its own worker-local application data.
+The router is shared through `web::Data`. Actix manages its own worker threads and server lifecycle.
 
-Uniroute executes on Actix's existing worker threads. The adapter does not create a separate pool of Uniroute worker threads.
-
-Native Actix routes can be registered alongside the Uniroute default service.
+Native Actix routes can be registered alongside the Uniroute default service. Requests matching native routes are handled by Actix, while other requests are forwarded to Uniroute.
 
 ### Axum
 
@@ -500,11 +456,11 @@ The Axum adapter accepts an existing Axum application and a Uniroute router. Req
 ```rust
 use axum::{routing::get, Router as AxumRouter};
 use tokio::net::TcpListener;
-use uniroute::adapters::axum_adapter;
+use uniroute::{adapters::axum_adapter, Router};
 
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
-    let router = /* configure Uniroute router */;
+    let router = Router::new();
 
     let app = AxumRouter::new()
         .route("/health", get(|| async { "OK" }))
@@ -516,15 +472,7 @@ async fn main() -> std::io::Result<()> {
 }
 ```
 
-The adapter runs Uniroute workers on dedicated OS threads, each with its own current-thread Tokio runtime and `LocalSet`. This allows Uniroute handlers and middleware to use non-`Send` futures and worker-local application data without requiring the application to manage these execution contexts itself.
-
-By default, one Uniroute worker is started. Use `serve_with_workers` to configure multiple workers:
-
-```rust
-axum_adapter::serve_with_workers(listener, app, router, 4).await?;
-```
-
-Uniroute workers run independently of Axum's Tokio runtime threads. Increasing Axum's runtime thread count does not automatically increase the number of Uniroute workers.
+Axum manages the server runtime and its worker threads. Uniroute processes requests through the same router API without requiring a separate Uniroute worker pool.
 
 ### Rocket
 
@@ -536,7 +484,7 @@ use uniroute::{adapters::rocket_adapter, Router};
 
 #[rocket::main]
 async fn main() -> Result<(), rocket::Error> {
-    let router = /* configure Uniroute router */;
+    let router = Router::new();
 
     let rocket: Rocket<Build> = rocket::build();
 
@@ -546,13 +494,7 @@ async fn main() -> Result<(), rocket::Error> {
 }
 ```
 
-The adapter runs Uniroute workers on dedicated OS threads, each with its own current-thread Tokio runtime and `LocalSet`. This allows Rocket to retain its normal asynchronous server lifecycle while Uniroute supports non-`Send` handlers, middleware, and worker-local state.
-
-By default, one Uniroute worker is started. Use `serve_with_workers` to configure multiple workers:
-
-```rust
-rocket_adapter::serve_with_workers(rocket, router, 4).await?;
-```
+Rocket retains its normal asynchronous server lifecycle, while Uniroute processes requests through its standard routing pipeline.
 
 Native Rocket routes take precedence over the Uniroute fallback routes.
 
@@ -562,27 +504,19 @@ Rocket request bodies are read using Rocket's configured `limits.bytes` setting.
 
 All adapters provide the same Uniroute routing and handler behavior while adapting the HTTP server integration.
 
-The adapters share the internal request-processing bridge where applicable, while keeping framework-specific request extraction, body streaming, response conversion, and server lifecycle management in their respective modules.
+Each adapter is responsible for translating incoming requests, forwarding them to `Router::handle`, and converting the resulting response back into the server framework's response type.
 
-### Worker Threads
+The adapters account for differences in request-body handling:
 
-Uniroute supports worker-local execution to allow handlers and middleware to use non-`Send` futures and application data.
+- **Actix Web** buffers incoming payloads before passing them to Uniroute because Actix's payload stream is not `Send`.
+- **Axum** can forward its request body stream directly.
+- **Rocket** reads the incoming request body before passing it to Uniroute.
 
-The way workers are managed depends on the adapter:
+Response bodies are forwarded through the respective adapter, with streaming supported where the underlying framework allows it.
 
-| Adapter | Thread management |
-|---|---|
-| Actix Web | Uses Actix's existing worker threads. |
-| Axum | Runs Uniroute workers on dedicated OS threads. |
-| Rocket | Runs Uniroute workers on dedicated OS threads. |
+The adapters do not introduce a separate Uniroute worker pool. Thread and runtime configuration remain the responsibility of the underlying HTTP server.
 
-For Axum and Rocket, each Uniroute worker has its own current-thread Tokio runtime, `LocalSet`, and worker-local application data. The number of Uniroute workers can be configured independently using `serve_with_workers`.
-
-For example, running Axum with eight Tokio runtime threads and four Uniroute workers results in eight Axum runtime threads plus four dedicated Uniroute worker threads.
-
-Configuring the backend's thread count does not automatically change the number of Uniroute workers.
-
-Shared application data registered with `app_data` remains shared across workers, while data registered with `app_data_factory` is initialized independently for each worker.</WritingBlock>
+Support for native framework routes alongside Uniroute routes exists for all adapters.
 
 ## Examples
 
@@ -596,35 +530,29 @@ The repository includes runnable examples:
 | [`examples/openapi-manual`](examples/openapi-manual) | OpenAPI documentation using manual endpoint metadata. |
 | [`examples/openapi-macros`](examples/openapi-macros) | OpenAPI documentation using Utoipa macros. |
 
-Run an example from the repository root:
+Agreed. Relative overhead is more meaningful and makes the comparison less dependent on the machine's raw performance.
 
-```bash
-cargo run -p uniroute-actix-web-example
-```
+I'd present the benchmark results as percentages:
 
-Use the package name declared in the corresponding example's `Cargo.toml` when running other examples.
+## Performance
 
-## Testing
+Uniroute introduces some additional overhead compared with using each framework's native routing directly. The following benchmarks compare native framework handlers against handlers routed through Uniroute.
 
-Run the test suite with all features enabled:
+### Adapter overhead
 
-```bash
-cargo test --all-features
-```
+| Framework | Native | Uniroute | Additional latency | Relative overhead |
+|---|---:|---:|---:|---:|
+| Actix Web | 219.28 µs | 291.61 µs | 72.33 µs | +33.0% |
+| Axum | 220.48 µs | 246.83 µs | 26.35 µs | +12.0% |
+| Rocket | 264.32 µs | 340.68 µs | 76.36 µs | +28.9% |
 
-The integration tests cover routing, handlers, extractors, middleware, hooks, application data, responses, OpenAPI generation, and the available server adapters.
+### JSON request overhead
 
-## Benchmarks
-
-Uniroute includes Criterion benchmarks for evaluating adapter overhead.
-
-Run the benchmarks with:
-
-```bash
-cargo bench --all-features --bench adapters
-```
-
-The benchmarks compare the cost of using Uniroute through its adapters against using the underlying frameworks directly.
+| Framework | Native | Uniroute | Additional latency | Relative overhead |
+|---|---:|---:|---:|---:|
+| Actix Web | 221.84 µs | 291.82 µs | 69.98 µs | +31.5% |
+| Axum | 225.61 µs | 244.17 µs | 18.56 µs | +8.2% |
+| Rocket | 267.64 µs | 345.47 µs | 77.83 µs | +29.1% |
 
 ## License
 

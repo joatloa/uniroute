@@ -2,19 +2,30 @@ use std::borrow::Cow;
 
 use bytes::{Bytes, BytesMut};
 use http::Response;
-use http_body_util::Full;
+use http_body_util::{Empty, Full};
 
 use crate::{HttpResponse, types::EitherBody};
 
 // -------------------- ToResponse --------------------
 
-/// Converts a value into an HTTP response.
+/// Converts a handler return value into an HTTP response.
 ///
-/// This trait is used by Uniroute to convert handler return values into
-/// [`HttpResponse`] values.
+/// Uniroute uses this trait to adapt handler outputs into
+/// [`HttpResponse`] values. This allows handlers to return convenient
+/// application values instead of constructing an HTTP response manually.
 ///
-/// Implementations are provided for existing HTTP responses, common body
-/// types, text types, and standard [`Option`] and [`Result`] wrappers.
+/// Implementations are provided for:
+///
+/// - [`HttpResponse`] and [`http::Response`] values.
+/// - [`Option`] values, where `None` produces a `404 Not Found` response.
+/// - [`Result`] values, where either branch is converted into a response.
+/// - Common byte-oriented and text types.
+/// - Mutable byte buffers.
+///
+/// The associated [`Body`](Self::Body) type identifies the concrete HTTP
+/// body produced by the conversion. Different implementations can therefore
+/// retain their own body types rather than requiring every response to use
+/// the same concrete body.
 ///
 /// # Example
 ///
@@ -29,24 +40,87 @@ use crate::{HttpResponse, types::EitherBody};
 ///     });
 /// ```
 ///
-/// The returned string is automatically converted into a response with
-/// a `text/plain; charset=utf-8` content type.
+/// The returned `String` is converted into a response with the
+/// `text/plain; charset=utf-8` content type.
 ///
-/// # Custom Implementations
+/// # Optional responses
 ///
-/// Implement this trait to allow custom types to be returned directly
-/// from handlers.
+/// Returning an `Option` allows a handler to represent a resource that
+/// might not exist:
+///
+/// ```
+/// use uniroute::ToResponse;
+///
+/// let response = Some("Alice".to_string()).to_response();
+/// let not_found = Option::<String>::None.to_response();
+///
+/// assert_eq!(response.status(), http::StatusCode::OK);
+/// assert_eq!(not_found.status(), http::StatusCode::NOT_FOUND);
+/// ```
+///
+/// `Some(value)` is converted using the contained value's `ToResponse`
+/// implementation. `None` produces a `404 Not Found` response.
+///
+/// # Result responses
+///
+/// Returning a `Result` allows either the success value or error value
+/// to determine the response:
+///
+/// ```
+/// use uniroute::Endpoint;
+///
+/// let endpoint = Endpoint::path("/operation")
+///     .handler(|| async {
+///         Ok::<_, String>("Operation completed".to_string())
+///     });
+/// ```
+///
+/// Both branches must produce the same body type. This requirement allows
+/// the returned response to have a single statically known body type.
+///
+/// # Custom implementations
+///
+/// Implement this trait for application-specific types when they should
+/// be returned directly from handlers.
+///
+/// ```
+/// use bytes::Bytes;
+/// use http_body_util::Full;
+/// use uniroute::{HttpResponse, ToResponse};
+///
+/// struct Accepted;
+///
+/// impl ToResponse for Accepted {
+///     type Body = Full<Bytes>;
+///
+///     fn to_response(self) -> HttpResponse<Self::Body> {
+///         HttpResponse::Accepted()
+///             .message_body(Full::new(Bytes::from_static(b"Accepted")))
+///     }
+/// }
+/// ```
 pub trait ToResponse {
-    /// The response body type produced by this conversion.
+    /// The concrete HTTP body type produced by this conversion.
+    ///
+    /// This type is preserved by the conversion. It does not have to be
+    /// [`BoxBody`](crate::types::BoxBody), although handlers that are erased
+    /// into Uniroute's handler representation must satisfy the body bounds
+    /// required by that representation.
     type Body;
 
     /// Converts the value into an HTTP response.
+    ///
+    /// Implementations determine the response status, headers, and body
+    /// appropriate for the value being converted.
     fn to_response(self) -> HttpResponse<Self::Body>;
 }
 
 // ----- Existing Responses
 
-/// Existing Uniroute responses are returned unchanged.
+/// Returns an existing Uniroute response unchanged.
+///
+/// This implementation preserves the response's status, headers, HTTP
+/// version, and body type.
 impl<B> ToResponse for HttpResponse<B> {
     type Body = B;
 
@@ -56,7 +130,9 @@ impl<B> ToResponse for HttpResponse<B> {
     }
 }
 
-/// Existing `http::Response` values are wrapped in [`HttpResponse`].
+/// Wraps an existing [`http::Response`] in [`HttpResponse`].
+///
+/// The response's metadata and body are preserved without conversion.
 impl<B> ToResponse for Response<B> {
     type Body = B;
 
@@ -68,23 +144,27 @@ impl<B> ToResponse for Response<B> {
 
 // ----- Option
 
-/// Converts an optional response value.
+/// Converts an optional response value into an HTTP response.
 ///
-/// - `Some(value)` converts the contained value into a response.
+/// - `Some(value)` converts the contained value using its [`ToResponse`]
+///   implementation.
 /// - `None` produces a `404 Not Found` response with an empty body.
 ///
-/// The resulting body type is [`EitherBody`], allowing both the inner
-/// response body and the empty `404` body to share a single type.
+/// The associated body type is [`EitherBody`], which can represent either
+/// the inner response body or the empty body used for the `404` response.
+///
+/// This allows both branches to produce one statically known response body
+/// type even though they originate from different body types.
 impl<T> ToResponse for Option<T>
 where
     T: ToResponse,
 {
-    type Body = EitherBody<T::Body, ()>;
+    type Body = EitherBody<T::Body, Empty<Bytes>>;
 
     fn to_response(self) -> HttpResponse<Self::Body> {
         match self {
             Some(value) => value.to_response().map_body(EitherBody::Left),
-            None => HttpResponse::NotFound().message_body(EitherBody::Right(())),
+            None => HttpResponse::NotFound().message_body(EitherBody::Right(Empty::new())),
         }
     }
 }
@@ -93,10 +173,18 @@ where
 
 /// Converts a result into an HTTP response.
 ///
-/// - `Ok(value)` converts the contained value into a response.
-/// - `Err(error)` converts the error into a response.
+/// - `Ok(value)` converts the contained value using its [`ToResponse`]
+///   implementation.
+/// - `Err(error)` converts the error using its [`ToResponse`]
+///   implementation.
 ///
-/// Both types must produce the same response body type.
+/// Both branches must produce the same associated body type. This ensures
+/// that the resulting response has one concrete body type regardless of
+/// whether the result is successful or contains an error.
+///
+/// This implementation does not assign a status code based on whether
+/// the value is `Ok` or `Err`. The status and other response metadata are
+/// determined by the respective `ToResponse` implementations.
 impl<T, E> ToResponse for Result<T, E>
 where
     T: ToResponse,
@@ -114,9 +202,12 @@ where
 
 // ----- Body Responders
 
-/// Implements `ToResponse` for byte-oriented response bodies.
+/// Implements `ToResponse` for byte-oriented response values.
 ///
-/// These types are returned with the `application/octet-stream` content type.
+/// The generated implementations return the supplied byte data as the
+/// response body and set the content type to `application/octet-stream`.
+///
+/// The body type is preserved as the original input type.
 macro_rules! impl_body_responder {
     ($res:ty) => {
         impl ToResponse for $res {
@@ -136,10 +227,13 @@ impl_body_responder!(Bytes);
 
 // ----- Text Responders
 
-/// Implements `ToResponse` for text response bodies.
+/// Implements `ToResponse` for text response values.
 ///
-/// These types are returned with the `text/plain; charset=utf-8` content type
-/// and use `Bytes` as their underlying HTTP body.
+/// The generated implementations convert the input into [`Bytes`],
+/// wrap the bytes in [`Full`], and set the content type to
+/// `text/plain; charset=utf-8`.
+///
+/// The resulting body type is `Full<Bytes>`.
 macro_rules! impl_string_responder {
     ($res:ty, $bytes:expr) => {
         impl ToResponse for $res {
@@ -166,9 +260,13 @@ impl_string_responder!(Cow<'static, str>, |value: Cow<'static, str>| match value
 
 // ----- Conversions
 
-/// Converts a mutable byte buffer into a response.
+/// Converts a mutable byte buffer into an HTTP response.
 ///
-/// The buffer is frozen into [`Bytes`] before being converted into a response.
+/// The buffer is frozen into [`Bytes`] and then converted using the
+/// byte-oriented `ToResponse` implementation.
+///
+/// The resulting response has an `application/octet-stream` content type
+/// and uses `Bytes` as its body type.
 impl ToResponse for BytesMut {
     type Body = Bytes;
 
@@ -180,7 +278,10 @@ impl ToResponse for BytesMut {
 
 // -------------------- Helpers --------------------
 
-/// Builds a response with the supplied body and content type.
+/// Builds an `OK` response with the supplied body and content type.
+///
+/// This helper is used by the built-in byte and text responder
+/// implementations.
 fn response_with_content_type<B>(body: B, content_type: &'static str) -> HttpResponse<B> {
     HttpResponse::Ok()
         .content_type(content_type)

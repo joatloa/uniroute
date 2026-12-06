@@ -6,10 +6,14 @@ use std::{
 use super::Extract;
 use crate::{error::UnirouteError, request::HttpRequest, types::Payload};
 
-/// An extractor for route path parameters.
+/// Extracts and deserializes route path parameters.
 ///
-/// Path parameters are deserialized into `T` using [`serde_urlencoded`].
+/// `Path<T>` obtains the parameters captured by the matched route and
+/// deserializes them into `T` using [`serde_urlencoded`].
+///
 /// The target type must implement [`serde::de::DeserializeOwned`].
+/// This allows the extracted value to own its data rather than borrow
+/// from the request.
 ///
 /// `Path<T>` implements [`Deref`] and [`DerefMut`], allowing direct
 /// access to the deserialized value.
@@ -31,15 +35,18 @@ use crate::{error::UnirouteError, request::HttpRequest, types::Payload};
 ///     });
 /// ```
 ///
-/// For a route such as `/users/42`, the `id` parameter is deserialized
-/// into the corresponding field of `T`.
+/// For a request matching `/users/42`, the captured `id` parameter is
+/// deserialized into the corresponding field of `T`.
 ///
 /// # Errors
 ///
-/// Extraction fails if the path parameters cannot be serialized or
-/// deserialized into the target type.
+/// Extraction fails if the captured path parameters cannot be converted
+/// into a form accepted by `serde_urlencoded`, or if they cannot be
+/// deserialized into `T`. These failures are returned as
+/// [`UnirouteError::Extractor`].
 pub struct Path<T>(pub T);
 
+/// Provides shared access to the deserialized path parameters.
 impl<T> Deref for Path<T> {
     type Target = T;
 
@@ -48,6 +55,7 @@ impl<T> Deref for Path<T> {
     }
 }
 
+/// Provides mutable access to the deserialized path parameters.
 impl<T> DerefMut for Path<T> {
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut self.0
@@ -56,9 +64,10 @@ impl<T> DerefMut for Path<T> {
 
 // ----- Extract
 
+/// Deserializes the matched route's path parameters into `Path<T>`.
 impl<T> Extract for Path<T>
 where
-    T: serde::de::DeserializeOwned,
+    T: serde::de::DeserializeOwned + Send,
 {
     type Error = UnirouteError;
     type Future = Ready<Result<Self, Self::Error>>;

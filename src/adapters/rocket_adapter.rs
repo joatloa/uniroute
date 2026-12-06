@@ -1,96 +1,100 @@
+//! Rocket integration.
+//!
+//! This adapter mounts Uniroute as a low-priority fallback for incoming
+//! requests. Native Rocket routes retain precedence, while requests not
+//! matched by those routes are forwarded to a Uniroute [`Router`].
+//!
+//! # Request body handling
+//!
+//! Rocket request data is read into an owned buffer before being passed
+//! to Uniroute. This allows the resulting [`Payload`] to satisfy Uniroute's
+//! `Send` requirement.
+//!
+//! # Response body handling
+//!
+//! Uniroute response bodies are copied into a Tokio duplex stream. Rocket
+//! consumes the read half as its streamed response body, while a spawned
+//! task writes body data into the other half.
+
+use std::collections::HashMap;
+
 use bytes::Bytes;
+use futures_util::{StreamExt, stream};
 use http::{
     HeaderName, HeaderValue, Method, Version,
     header::{CONNECTION, CONTENT_LENGTH, TE, TRAILER, TRANSFER_ENCODING, UPGRADE},
     request::Parts,
 };
 use http_body::Frame;
+use http_body_util::{BodyExt, StreamBody};
 use rocket::{
     Build, Data, Ignite, Request, Rocket,
     data::Limits,
     http::{Method as RocketMethod, Status},
     route::{Handler, Outcome, Route},
 };
-use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWriteExt, DuplexStream},
-    sync::mpsc,
-};
+use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 
-use crate::{
-    Router,
-    adapters::bridge::{self, BODY_CHANNEL_CAPACITY, BodyFrame, WorkerPool},
-};
+use crate::{HttpRequest, Router, error::UnirouteError, types::Payload};
 
-const BODY_BUFFER_SIZE: usize = 16 * 1024;
+/// Capacity of the Tokio duplex buffer used to stream response bodies.
+///
+/// The writer task waits when the buffer is full, allowing Rocket to
+/// consume the response body concurrently.
 const RESPONSE_BUFFER_SIZE: usize = 64 * 1024;
 
 // -------------------- Server --------------------
 
 /// Launches Rocket with Uniroute as a fallback for unmatched requests.
 ///
-/// Starts one Uniroute worker on a dedicated OS thread. This worker has
-/// its own current-thread Tokio runtime and `LocalSet`, allowing Uniroute
-/// handlers and middleware to use non-`Send` futures.
+/// The adapter mounts low-priority fallback routes for the supported HTTP
+/// methods. Native Rocket routes retain precedence over these fallback
+/// routes.
 ///
-/// Rocket continues to use its own runtime and worker threads. Uniroute
-/// workers do not share Rocket's runtime threads.
+/// The returned value is Rocket's launched application.
 ///
-/// Use [`serve_with_workers`] to configure multiple Uniroute workers.
+/// # Example
 ///
-/// Native Rocket routes retain precedence over the Uniroute fallback routes.
+/// ```ignore
+/// use rocket::build;
+/// use uniroute::{Endpoint, Router, adapters::rocket_adapter};
+///
+/// let router = Router::new()
+///     .endpoint(
+///         Endpoint::path("/hello")
+///             .handler(|| async { "Hello from Uniroute!" })
+///     )
+///     .unwrap();
+///
+/// rocket_adapter::serve(build(), router).await?;
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 pub async fn serve(rocket: Rocket<Build>, router: Router) -> Result<Rocket<Ignite>, rocket::Error> {
-    serve_with_workers(rocket, router, 1).await
-}
+    let rocket = rocket.mount("/", fallback_routes(router));
 
-/// Launches Rocket with Uniroute as a fallback for unmatched requests,
-/// using multiple Uniroute workers.
-///
-/// Each Uniroute worker runs on its own dedicated OS thread with its own
-/// current-thread Tokio runtime, `LocalSet`, and worker-local application
-/// data. This allows handlers and middleware to use non-`Send` futures.
-///
-/// Uniroute workers are independent of Rocket's runtime threads.
-/// Configuring Rocket's worker count does not change the number of
-/// Uniroute workers. The total number of execution threads therefore
-/// includes both Rocket's runtime threads and the Uniroute worker threads.
-///
-/// Requests reaching the Uniroute fallback are distributed across workers
-/// using round-robin scheduling. Native Rocket routes continue to be
-/// handled directly by Rocket on its runtime.
-///
-/// Request bodies are read using Rocket's configured `bytes` data limit.
-/// Configure this limit through Rocket's normal `limits.bytes` setting.
-///
-/// The worker count must be greater than zero.
-pub async fn serve_with_workers(
-    rocket: Rocket<Build>,
-    router: Router,
-    workers: usize,
-) -> Result<Rocket<Ignite>, rocket::Error> {
-    // ----- Worker Pool
-    let pool =
-        WorkerPool::new(router, workers).map_err(|error| rocket::error::ErrorKind::Io(error))?;
-
-    // ----- Rocket Routes
-    let rocket = rocket.mount("/", fallback_routes(pool.bridge()));
-
-    // ----- Start Rocket
-    let result = rocket.launch().await;
-
-    // ----- Shutdown Workers
-    pool.shutdown().await;
-
-    result
+    rocket.launch().await
 }
 
 // -------------------- Rocket Handler --------------------
 
+/// Rocket handler that forwards requests to a Uniroute router.
+///
+/// The handler is registered as a low-priority Rocket route by
+/// [`fallback_routes`]. It converts Rocket request metadata and body data
+/// into Uniroute types, executes the router, and converts the resulting
+/// response back into a Rocket response.
 #[derive(Clone)]
 struct RocketHandler {
-    bridge: bridge::Bridge,
+    router: Router,
 }
 
 impl RocketHandler {
+    /// Processes a Rocket request using the configured Uniroute router.
+    ///
+    /// Request parsing or body-reading failures produce a `400 Bad Request`.
+    /// If Uniroute does not match the request, the handler returns
+    /// `404 Not Found`. Uniroute processing errors produce
+    /// `500 Internal Server Error`.
     async fn handle_request<'r>(&self, request: &'r Request<'_>, data: Data<'r>) -> Outcome<'r> {
         // ----- Request Parts
         let parts = match request_parts(request) {
@@ -98,42 +102,42 @@ impl RocketHandler {
             Err(()) => return Outcome::Error(Status::BadRequest),
         };
 
-        // ----- Request Body Channel
-        let (body_sender, body_receiver) = mpsc::channel(BODY_CHANNEL_CAPACITY);
-
         // ----- Request Body
         let limit = request.limits().get("bytes").unwrap_or(Limits::BYTES);
 
-        let body_stream = data.open(limit);
-        let pump = pump_request_body(body_stream, body_sender);
+        let mut reader = data.open(limit);
+        let mut bytes = Vec::new();
 
-        tokio::pin!(pump);
+        if reader.read_to_end(&mut bytes).await.is_err() {
+            return Outcome::Error(Status::BadRequest);
+        }
 
-        // ----- Forward Request
-        let response = self.bridge.send(parts, body_receiver);
-        tokio::pin!(response);
+        let payload: Payload = Box::pin(StreamBody::new(stream::once(async move {
+            Ok::<_, UnirouteError>(Frame::data(Bytes::from(bytes)))
+        })));
 
-        let response = tokio::select! {
-            response = &mut response => response,
-            _ = &mut pump => response.await,
-        };
+        // ----- Uniroute Request
+        let request = HttpRequest::new(parts, self.router.inner.app_data.clone(), HashMap::new());
 
-        let response = match response {
-            Ok(response) => response,
+        // ----- Handle Request
+        let response = match self.router.handle(request, payload).await {
+            Ok(Some(response)) => response,
+            Ok(None) => return Outcome::Error(Status::NotFound),
             Err(_) => return Outcome::Error(Status::InternalServerError),
         };
 
         // ----- Response Body
-        let (writer, reader) = tokio::io::duplex(RESPONSE_BUFFER_SIZE);
+        let (parts, body) = response.into_parts();
 
-        tokio::spawn(pump_response_body(response.body, writer));
+        let (reader, writer) = tokio::io::duplex(RESPONSE_BUFFER_SIZE);
+
+        tokio::spawn(pump_response_body(body, writer));
 
         // ----- Rocket Response
         let mut builder = rocket::Response::build();
+        builder.status(Status::new(parts.status.as_u16()));
 
-        builder.status(Status::new(response.parts.status.as_u16()));
-
-        for (name, value) in response.parts.headers.iter() {
+        for (name, value) in parts.headers.iter() {
             if is_hop_by_hop_header(name) {
                 continue;
             }
@@ -151,13 +155,20 @@ impl RocketHandler {
 
 #[rocket::async_trait]
 impl Handler for RocketHandler {
+    /// Handles a request received by this Rocket route.
     async fn handle<'r>(&self, request: &'r Request<'_>, data: Data<'r>) -> Outcome<'r> {
         self.handle_request(request, data).await
     }
 }
 
 // -------------------- Fallback Routes --------------------
-fn fallback_routes(bridge: bridge::Bridge) -> Vec<Route> {
+
+/// Creates low-priority Rocket routes that forward requests to Uniroute.
+///
+/// A fallback route is registered for each supported HTTP method. The
+/// routes use the catch-all path `/<path..>` and the maximum route rank
+/// so that matching native Rocket routes take precedence.
+fn fallback_routes(router: Router) -> Vec<Route> {
     let methods = [
         RocketMethod::Get,
         RocketMethod::Post,
@@ -177,7 +188,7 @@ fn fallback_routes(bridge: bridge::Bridge) -> Vec<Route> {
                 method,
                 "/<path..>",
                 RocketHandler {
-                    bridge: bridge.clone(),
+                    router: router.clone(),
                 },
             );
 
@@ -188,6 +199,14 @@ fn fallback_routes(bridge: bridge::Bridge) -> Vec<Route> {
 }
 
 // -------------------- Request Conversion --------------------
+
+/// Converts Rocket request metadata into `http::request::Parts`.
+///
+/// The request method, URI, and headers are copied into the corresponding
+/// `http` crate types. Rocket does not expose the original HTTP version
+/// through this conversion, so the resulting request uses HTTP/1.1.
+///
+/// Returns `Err(())` if the method, URI, or any header cannot be converted.
 fn request_parts(request: &Request<'_>) -> Result<Parts, ()> {
     let method = Method::from_bytes(request.method().as_str().as_bytes()).map_err(|_| ())?;
 
@@ -211,43 +230,18 @@ fn request_parts(request: &Request<'_>) -> Result<Parts, ()> {
     Ok(parts)
 }
 
-// -------------------- Request Body --------------------
-async fn pump_request_body<R>(reader: R, sender: mpsc::Sender<BodyFrame>)
-where
-    R: AsyncRead,
-{
-    let mut reader = Box::pin(reader);
-    let mut buffer = vec![0; BODY_BUFFER_SIZE];
-
-    loop {
-        match reader.read(&mut buffer).await {
-            Ok(0) => return,
-
-            Ok(read) => {
-                let frame = Ok(Frame::data(Bytes::copy_from_slice(&buffer[..read])));
-
-                if sender.send(frame).await.is_err() {
-                    return;
-                }
-            }
-
-            Err(error) => {
-                let _ = sender.send(Err(error)).await;
-                return;
-            }
-        }
-    }
-}
-
 // -------------------- Response Body --------------------
-async fn pump_response_body(mut receiver: mpsc::Receiver<BodyFrame>, mut writer: DuplexStream) {
-    while let Some(frame) = receiver.recv().await {
-        let Ok(frame) = frame else {
-            break;
-        };
 
-        let Ok(data) = frame.into_data() else {
-            continue;
+/// Copies a Uniroute response body into the write half of a duplex stream.
+///
+/// The stream is consumed frame by frame. If the body produces an error
+/// or the reader side is closed, copying stops.
+async fn pump_response_body(body: crate::types::BoxBody, mut writer: DuplexStream) {
+    let mut body = body.into_data_stream();
+
+    while let Some(frame) = body.next().await {
+        let Ok(data) = frame else {
+            break;
         };
 
         if writer.write_all(&data).await.is_err() {
@@ -257,6 +251,12 @@ async fn pump_response_body(mut receiver: mpsc::Receiver<BodyFrame>, mut writer:
 }
 
 // -------------------- Header Filtering --------------------
+
+/// Checks whether a header is hop-by-hop and should not be forwarded.
+///
+/// Hop-by-hop headers apply to a single connection rather than being
+/// end-to-end response metadata. They are therefore omitted when building
+/// the Rocket response.
 fn is_hop_by_hop_header(name: &HeaderName) -> bool {
     name == CONNECTION
         || name == CONTENT_LENGTH

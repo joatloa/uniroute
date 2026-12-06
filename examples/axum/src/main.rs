@@ -1,4 +1,4 @@
-use axum::{Router as AxumRouter, routing::get};
+use axum::{routing::get, Router as AxumRouter};
 use uniroute::adapters::axum_adapter;
 
 use crate::handlers::{axum_health, index};
@@ -11,7 +11,7 @@ mod router;
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
     // ----- Uniroute Router
-    let uniroute = router::create_router();
+    let router = router::create_router();
 
     // ----- Axum Router
     let app = AxumRouter::new()
@@ -24,5 +24,5 @@ async fn main() -> std::io::Result<()> {
 
     println!("Listening on http://127.0.0.1:3000");
 
-    axum_adapter::serve(listener, app, uniroute).await
+    axum_adapter::serve(listener, app, router).await
 }
