@@ -117,7 +117,7 @@ async fn dispatch(
 ) -> Result<HttpResponse<BoxBody>, UnirouteError> {
     // ----- On request
     if let Some(on_request) = on_request {
-        match on_request(request, payload).await? {
+        match on_request(request, payload).await {
             OnRequest::Request {
                 request: new_request,
                 payload: new_payload,
@@ -190,10 +190,12 @@ async fn dispatch(
             let response = handler.call(&request, &mut payload).await?;
 
             // The on-response hook runs only after a successful handler response.
-            match on_response {
+            let response = match on_response {
                 Some(on_response) => on_response(response, request).await,
-                None => Ok(response),
-            }
+                None => response,
+            };
+
+            Ok(response)
         })
     });
 

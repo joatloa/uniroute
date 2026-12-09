@@ -8,18 +8,18 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use crate::HttpResponse;
 use crate::error::UnirouteError;
 use crate::request::HttpRequest;
 use crate::types::{BoxBody, Payload};
+use crate::utils::into_boxed_response;
+use crate::{HttpResponse, ToResponse};
 
-/// A boxed, pinned future returned by an asynchronous hook handler.
+/// A boxed, pinned future returned by a response-producing hook.
 ///
-/// The future resolves to either a value of type `T` or a
-/// [`UnirouteError`]. The `Send` bound allows hook futures to be used by
-/// Uniroute's asynchronous request-processing pipeline.
-pub(crate) type HookFuture<'a, T> =
-    Pin<Box<dyn Future<Output = Result<T, UnirouteError>> + Send + 'a>>;
+/// The future resolves directly to a response value. The `Send` bound
+/// allows it to be used by Uniroute's asynchronous request-processing
+/// pipeline.
+pub(crate) type HookFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 // -------------------- On Request --------------------
 
@@ -44,16 +44,28 @@ pub enum OnRequest {
     ///
     /// The normal request-handling pipeline is short-circuited, and this
     /// response is used as the result of the request.
-    Response(HttpResponse<BoxBody>),
+    ///
+    /// The response can be any type implementing [`crate::ToResponse`].
+    Response(HttpResponse),
+}
+
+impl OnRequest {
+    /// Creates an outcome that short-circuits request processing.
+    ///
+    /// The response can be any type implementing [`ToResponse`].
+    pub fn response<R: ToResponse>(response: R) -> Self {
+        Self::Response(into_boxed_response(response))
+    }
 }
 
 /// An asynchronous handler for incoming requests.
 ///
 /// The handler receives an [`HttpRequest`] and its [`Payload`], and returns
-/// a future resolving to an [`OnRequest`] outcome.
+/// a future resolving directly to an [`OnRequest`] outcome.
 ///
 /// It can modify the request or payload before allowing processing to
 /// continue, or return a response to short-circuit normal request handling.
+/// The response can be any type implementing [`crate::ToResponse`].
 ///
 /// The handler is stored behind an [`Arc`] and must implement `Send + Sync`
 /// so it can be shared safely.
@@ -69,31 +81,32 @@ pub type OnRequestHandler =
 /// through the response pipeline.
 ///
 /// This hook can inspect or modify response metadata or its body before
-/// the response is sent to the client.
+/// the response is sent to the client. The returned value can be any type
+/// implementing [`crate::ToResponse`].
 ///
 /// The handler is stored behind an [`Arc`] and must implement `Send + Sync`.
-pub type OnResponseHandler = Arc<
-    dyn Fn(HttpResponse<BoxBody>, HttpRequest) -> HookFuture<'static, HttpResponse<BoxBody>>
-        + Send
-        + Sync,
->;
+pub type OnResponseHandler<R = HttpResponse<BoxBody>> =
+    Arc<dyn Fn(HttpResponse<BoxBody>, HttpRequest) -> HookFuture<'static, R> + Send + Sync>;
 
 // -------------------- On Error --------------------
 
 /// An asynchronous handler for errors encountered during request processing.
 ///
 /// The handler receives the [`UnirouteError`] and the [`HttpRequest`] that
-/// was being processed. It returns the HTTP response that should be sent
-/// to the client.
+/// was being processed. It returns the response that should be sent to
+/// the client.
 ///
 /// This can be used to centralize error handling, for example by converting
 /// extraction or validation errors into application-specific responses.
+/// The returned value can be any type implementing [`crate::ToResponse`].
 ///
 /// The response returned by this handler is not passed through the error
 /// handler again.
-pub type OnErrorHandler = Arc<dyn Fn(UnirouteError, HttpRequest) -> ErrorFuture + Send + Sync>;
+pub type OnErrorHandler<R = HttpResponse<BoxBody>> =
+    Arc<dyn Fn(UnirouteError, HttpRequest) -> ErrorFuture<R> + Send + Sync>;
 
 /// The future returned by an [`OnErrorHandler`].
 ///
-/// Resolves to the HTTP response that should be sent to the client.
-pub type ErrorFuture = Pin<Box<dyn Future<Output = HttpResponse<BoxBody>> + Send>>;
+/// Resolves directly to the response that should be sent to the client.
+/// The response can be any type implementing [`crate::ToResponse`].
+pub type ErrorFuture<R = HttpResponse<BoxBody>> = HookFuture<'static, R>;

@@ -70,6 +70,8 @@
 //! The [`OpenApiConfig`] type configures the generated document and its
 //! built-in reference and JSON routes.
 
+pub(crate) mod utils;
+
 // ---------- Adapters
 
 /// Integrations with external HTTP server frameworks.

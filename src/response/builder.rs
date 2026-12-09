@@ -7,22 +7,9 @@ use http_body::Body;
 use http_body_util::{BodyExt, Full};
 use serde::Serialize;
 
-use crate::{UnirouteError, types::BoxBody};
+use crate::{UnirouteError, types::BoxBody, utils::empty_response};
 
 use super::{Cookie, HttpResponse};
-
-/// Creates an empty boxed response body.
-fn empty_body() -> BoxBody {
-    let body = Full::new(Bytes::new()).map_err(UnirouteError::from);
-    Box::pin(body)
-}
-
-/// Creates an empty response with the supplied status.
-fn empty_response(status: StatusCode) -> Response<BoxBody> {
-    let mut response = Response::new(empty_body());
-    *response.status_mut() = status;
-    response
-}
 
 /// A builder for constructing HTTP responses.
 ///

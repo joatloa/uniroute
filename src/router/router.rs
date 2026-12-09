@@ -5,7 +5,7 @@ use matchit::Router as PathRouter;
 use utoipa::openapi::OpenApi;
 
 use crate::{
-    Endpoint, Extensions, HttpRequest, HttpResponse, Next, RouteError,
+    Endpoint, Extensions, HttpRequest, HttpResponse, Next, RouteError, ToResponse,
     endpoint::{OpenApiMetadata, UtoipaPathMetadata},
     error::UnirouteError,
     handler::ErasedHandler,
@@ -13,6 +13,7 @@ use crate::{
     openapi::{OpenApiConfig, OpenApiError, generate_openapi},
     router::handle_request,
     types::{BoxBody, OnErrorHandler, OnRequest, OnRequestHandler, OnResponseHandler, Payload},
+    utils::into_boxed_response,
 };
 
 // -------------------- Registered routes --------------------
@@ -334,9 +335,10 @@ impl Router {
     ///
     /// - Return `OnRequest::Request` with a request and payload to continue
     ///   normal processing.
-    /// - Return `OnRequest::Response` to immediately produce a response
-    ///   without resolving an OpenAPI endpoint, matching a user route, or
-    ///   invoking a route handler.
+    /// - Return `OnRequest::Response` with any type implementing
+    ///   [`ToResponse`] to immediately produce a response without resolving
+    ///   an OpenAPI endpoint, matching a user route, or invoking a route
+    ///   handler.
     ///
     /// Router-level middleware runs before this hook. A response returned by
     /// the hook travels back through router-level middleware.
@@ -350,19 +352,34 @@ impl Router {
     /// # Example
     ///
     /// ```
-    /// use uniroute::{OnRequest, Router};
+    /// use uniroute::{OnRequest, ToResponse, Router};
     ///
     /// let router = Router::new().on_request(|request, payload| async move {
-    ///     Ok(OnRequest::Request { request, payload })
+    ///     if request.path() == "/blocked" {
+    ///         OnRequest::response("Forbidden")
+    ///     } else {
+    ///         OnRequest::Request { request, payload }
+    ///     }
     /// });
     /// ```
     pub fn on_request<F, Fut>(mut self, handler: F) -> Self
     where
         F: Fn(HttpRequest, Payload) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<OnRequest, UnirouteError>> + Send + 'static,
+        Fut: Future<Output = OnRequest> + Send + 'static,
     {
         Arc::make_mut(&mut self.inner).on_request = Some(Arc::new(move |request, payload| {
-            Box::pin(handler(request, payload))
+            let future = handler(request, payload);
+
+            Box::pin(async move {
+                match future.await {
+                    OnRequest::Request { request, payload } => {
+                        OnRequest::Request { request, payload }
+                    }
+                    OnRequest::Response(response) => {
+                        OnRequest::Response(into_boxed_response(response))
+                    }
+                }
+            })
         }));
 
         self
@@ -373,7 +390,8 @@ impl Router {
     ///
     /// The hook receives the response and the request that produced it,
     /// and must return the response that should continue through the
-    /// response pipeline.
+    /// response pipeline. The returned value can be any type implementing
+    /// [`ToResponse`].
     ///
     /// The hook runs before the response travels back through endpoint
     /// middleware and router-level middleware.
@@ -395,19 +413,22 @@ impl Router {
     /// # Example
     ///
     /// ```
-    /// use uniroute::{HttpResponse, Router};
+    /// use uniroute::Router;
     ///
-    /// let router = Router::new().on_response(|response, _request| async move {
-    ///     Ok(response)
+    /// let router = Router::new().on_response(|_response, _request| async {
+    ///     "Response replaced by the hook"
     /// });
     /// ```
-    pub fn on_response<F, Fut>(mut self, handler: F) -> Self
+    pub fn on_response<F, Fut, R>(mut self, handler: F) -> Self
     where
         F: Fn(HttpResponse<BoxBody>, HttpRequest) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<HttpResponse<BoxBody>, UnirouteError>> + Send + 'static,
+        Fut: Future<Output = R> + Send + 'static,
+        R: ToResponse,
     {
         Arc::make_mut(&mut self.inner).on_response = Some(Arc::new(move |response, request| {
-            Box::pin(handler(response, request))
+            let future = handler(response, request);
+
+            Box::pin(async move { into_boxed_response(future.await) })
         }));
 
         self
@@ -417,8 +438,9 @@ impl Router {
     /// request processing.
     ///
     /// The error handler receives the error and the request that was being
-    /// processed. It must return the HTTP response that should be sent
-    /// to the client.
+    /// processed. It must return the response that should be sent to
+    /// the client. The returned value can be any type implementing
+    /// [`ToResponse`].
     ///
     /// The handler is invoked when an error is propagated from router
     /// middleware, the on-request hook, endpoint middleware, a route
@@ -453,13 +475,16 @@ impl Router {
     ///         HttpResponse::InternalServerError().json(&body)
     ///     });
     /// ```
-    pub fn on_error<F, Fut>(mut self, handler: F) -> Self
+    pub fn on_error<F, Fut, R>(mut self, handler: F) -> Self
     where
         F: Fn(UnirouteError, HttpRequest) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = HttpResponse<BoxBody>> + Send + 'static,
+        Fut: Future<Output = R> + Send + 'static,
+        R: ToResponse,
     {
         Arc::make_mut(&mut self.inner).on_error = Some(Arc::new(move |error, request| {
-            Box::pin(handler(error, request))
+            let future = handler(error, request);
+
+            Box::pin(async move { into_boxed_response(future.await) })
         }));
 
         self

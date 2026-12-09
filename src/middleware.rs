@@ -14,9 +14,10 @@
 use std::{future::Future, pin::Pin};
 
 use crate::{
-    HttpRequest, HttpResponse,
+    HttpRequest, HttpResponse, ToResponse,
     error::UnirouteError,
     types::{BoxBody, Payload},
+    utils::into_boxed_response,
 };
 
 /// The future returned by a middleware function.
@@ -52,13 +53,13 @@ pub(crate) type MiddlewareFunction =
 /// # Example
 ///
 /// ```
-/// use uniroute::{HttpRequest, HttpResponse, Next, types::Payload};
+/// use uniroute::{HttpRequest, Next, ToResponse, types::Payload};
 ///
 /// async fn middleware(
 ///     request: HttpRequest,
 ///     payload: Payload,
 ///     next: Next,
-/// ) -> Result<HttpResponse, uniroute::UnirouteError> {
+/// ) -> Result<impl ToResponse, uniroute::UnirouteError> {
 ///     // Perform work before the next middleware or handler.
 ///     let response = next.call(request, payload).await?;
 ///
@@ -147,14 +148,15 @@ impl<F> MiddlewareAdapter<F> {
     }
 }
 
-impl<F, Fut> ErasedMiddleware for MiddlewareAdapter<F>
+impl<F, Fut, R> ErasedMiddleware for MiddlewareAdapter<F>
 where
     F: FnOnce(HttpRequest, Payload, Next) -> Fut + Clone + Send + Sync + 'static,
-    Fut: Future<Output = Result<HttpResponse<BoxBody>, UnirouteError>> + Send + 'static,
+    Fut: Future<Output = Result<R, UnirouteError>> + Send + 'static,
+    R: ToResponse,
 {
     /// Executes the stored middleware function.
     ///
-    /// The middleware's future is boxed into the common
+    /// The middleware's response is converted into the common
     /// [`MiddlewareFuture`] type.
     fn call(
         self: Box<Self>,
@@ -162,7 +164,10 @@ where
         payload: Payload,
         next: Next,
     ) -> MiddlewareFuture {
-        Box::pin(async move { (self.handler)(request, payload, next).await })
+        Box::pin(async move {
+            let response = (self.handler)(request, payload, next).await?;
+            Ok(into_boxed_response(response))
+        })
     }
 
     /// Creates a boxed clone of this middleware adapter.
@@ -179,11 +184,12 @@ where
 /// composed without retaining their concrete function types.
 ///
 /// The function must be cloneable, thread-safe, and return a `Send`
-/// future producing an HTTP response or [`UnirouteError`].
-pub(crate) fn erase_middleware<F, Fut>(handler: F) -> Box<dyn ErasedMiddleware>
+/// future producing a [`ToResponse`] value or [`UnirouteError`].
+pub(crate) fn erase_middleware<F, Fut, R>(handler: F) -> Box<dyn ErasedMiddleware>
 where
     F: Fn(HttpRequest, Payload, Next) -> Fut + Clone + Send + Sync + 'static,
-    Fut: Future<Output = Result<HttpResponse<BoxBody>, UnirouteError>> + Send + 'static,
+    Fut: Future<Output = Result<R, UnirouteError>> + Send + 'static,
+    R: ToResponse,
 {
     Box::new(MiddlewareAdapter::new(handler))
 }

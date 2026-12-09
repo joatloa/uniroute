@@ -14,7 +14,7 @@ use uniroute::{Endpoint, HttpResponse, OnRequest, Router};
 async fn on_request_can_short_circuit() {
     // ----- Setup
     let router = Router::new().on_request(|_request, _payload| async {
-        Ok(OnRequest::Response(HttpResponse::Unauthorized().finish()))
+        OnRequest::Response(HttpResponse::Unauthorized().finish())
     });
 
     let app = init_app!(router);
@@ -34,7 +34,7 @@ async fn on_request_can_short_circuit() {
 async fn on_request_can_continue() {
     // ----- Setup
     let router = Router::new()
-        .on_request(|request, payload| async move { Ok(OnRequest::Request { request, payload }) })
+        .on_request(|request, payload| async move { OnRequest::Request { request, payload } })
         .endpoint(
             Endpoint::path("/")
                 .method(Method::GET)
@@ -62,7 +62,7 @@ async fn on_response_runs_after_successful_handler() {
             let calls = hook_calls.clone();
             async move {
                 calls.fetch_add(1, Ordering::SeqCst);
-                Ok(response)
+                response
             }
         })
         .endpoint(
@@ -91,7 +91,7 @@ async fn on_response_does_not_run_for_404() {
         let calls = hook_calls.clone();
         async move {
             calls.fetch_add(1, Ordering::SeqCst);
-            Ok(response)
+            response
         }
     });
 
