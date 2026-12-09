@@ -257,11 +257,8 @@ impl HttpResponseBuilder {
     /// The response content type is set to `application/json`.
     /// If serialization fails, the error is stored and returned when the
     /// response is finalized.
-    pub fn json<T>(&mut self, value: &T) -> HttpResponse
-    where
-        T: Serialize + ?Sized,
-    {
-        match serde_json::to_vec(value) {
+    pub fn json(&mut self, value: impl Serialize) -> HttpResponse {
+        match serde_json::to_vec(&value) {
             Ok(body) => {
                 self.content_type("application/json");
                 self.body(body)

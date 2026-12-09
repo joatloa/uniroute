@@ -55,7 +55,7 @@ For example, with Actix Web:
 
 ```toml
 [dependencies]
-uniroute = { version = "0.2.0", features = ["actix"] }
+uniroute = { version = "0.2.3", features = ["actix"] }
 actix-web = "4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -65,7 +65,7 @@ For Axum:
 
 ```toml
 [dependencies]
-uniroute = { version = "0.2.0", features = ["axum"] }
+uniroute = { version = "0.2.3", features = ["axum"] }
 axum = "0.8"
 tokio = { version = "1", features = ["full"] }
 serde = { version = "1", features = ["derive"] }
@@ -76,7 +76,7 @@ For Rocket:
 
 ```toml
 [dependencies]
-uniroute = { version = "0.2.0", features = ["rocket"] }
+uniroute = { version = "0.2.3", features = ["rocket"] }
 rocket = "0.5"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -86,7 +86,7 @@ You can enable multiple adapters by combining features:
 
 ```toml
 uniroute = {
-    version = "0.2.0",
+    version = "0.2.3",
     features = ["actix", "axum", "rocket"]
 }
 ```
@@ -95,7 +95,7 @@ If you only need the backend-independent components, omit the adapter features:
 
 ```toml
 [dependencies]
-uniroute = "0.2.0"
+uniroute = "0.2.3"
 ```
 
 ## Quick Start
