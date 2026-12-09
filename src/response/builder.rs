@@ -11,411 +11,365 @@ use crate::{UnirouteError, types::BoxBody};
 
 use super::{Cookie, HttpResponse};
 
-/// Builds an HTTP response using a chainable configuration API.
+/// Creates an empty boxed response body.
+fn empty_body() -> BoxBody {
+    let body = Full::new(Bytes::new()).map_err(UnirouteError::from);
+    Box::pin(body)
+}
+
+/// Creates an empty response with the supplied status.
+fn empty_response(status: StatusCode) -> Response<BoxBody> {
+    let mut response = Response::new(empty_body());
+    *response.status_mut() = status;
+    response
+}
+
+/// A builder for constructing HTTP responses.
 ///
-/// `HttpResponseBuilder` configures the status, HTTP version, headers, cookies,
-/// and body of a response. It is created through one of the status shortcuts
-/// on [`HttpResponse`], or through [`HttpResponse::build`] for an arbitrary
-/// status code.
+/// `HttpResponseBuilder` provides methods for configuring response metadata,
+/// headers, cookies, extensions, and the response body.
 ///
-/// A response body can be supplied in several ways:
+/// Configuration methods take `&mut self` and return `&mut Self`, allowing
+/// multiple settings to be chained. Errors encountered during configuration
+/// are stored and returned when the response is finalized.
 ///
-/// - [`body`](Self::body) converts the supplied value into [`Bytes`] and
-///   returns a response using Uniroute's default boxed body type.
-/// - [`message_body`](Self::message_body) preserves an existing body type.
-/// - [`streaming`](Self::streaming) accepts a custom or streaming HTTP body.
-/// - [`json`](Self::json) serializes a value into a JSON response.
-/// - [`finish`](Self::finish) creates a response with an empty body.
+/// The builder can only be finalized once. After finalization, its response
+/// is no longer available.
 ///
-/// Builder methods consume and return the builder, allowing them to be
-/// chained. Methods that can fail, such as [`json`](Self::json) and
-/// [`cookie`](Self::cookie), return a `Result`.
+/// # Examples
 ///
-/// # Example
+/// Creating a response with a status code and custom headers:
 ///
 /// ```
-/// use http::header::LOCATION;
-/// use http::HeaderValue;
+/// use http::{header, HeaderValue, StatusCode};
 /// use uniroute::HttpResponse;
 ///
-/// let response = HttpResponse::Created()
-///     .insert_header(LOCATION, HeaderValue::from_static("/users/42"))
-///     .body("User created");
+/// let mut builder = HttpResponse::build(StatusCode::CREATED);
+///
+/// let response = builder
+///     .insert_header(header::CONTENT_TYPE, HeaderValue::from_static("text/plain"))
+///     .body("Resource created");
+/// ```
+///
+/// Building a JSON response:
+///
+/// ```
+/// use http::StatusCode;
+/// use serde::Serialize;
+/// use uniroute::HttpResponse;
+///
+/// #[derive(Serialize)]
+/// struct User {
+///     id: u64,
+///     name: String,
+/// }
+///
+/// let user = User {
+///     id: 1,
+///     name: "Alice".to_owned(),
+/// };
+///
+/// let mut builder = HttpResponse::build(StatusCode::OK);
+/// let response = builder.json(&user);
+/// ```
+///
+/// Adding a cookie:
+///
+/// ```
+/// use cookie::Cookie;
+/// use http::StatusCode;
+/// use uniroute::HttpResponse;
+///
+/// let mut builder = HttpResponse::build(StatusCode::OK);
+///
+/// let response = builder
+///     .cookie(Cookie::new("session", "abc123"))
+///     .body("Authenticated");
 /// ```
 pub struct HttpResponseBuilder {
-    response: Response<()>,
+    response: Option<Response<BoxBody>>,
+    error: Option<UnirouteError>,
 }
 
 impl HttpResponseBuilder {
-    /// Creates a response builder with the supplied status code.
+    /// Creates a new response builder with the given status code.
     ///
-    /// The response starts with the default HTTP version, no headers, and
-    /// an empty placeholder body. Configure the response using the builder
-    /// methods before creating its final body.
+    /// The response is initialized with an empty body. The body can be
+    /// replaced using [`body`](Self::body), [`message_body`](Self::message_body),
+    /// or [`streaming`](Self::streaming).
     ///
-    /// Most applications will use a status shortcut such as
-    /// [`HttpResponse::Ok`] or [`HttpResponse::NotFound`] instead.
-    ///
-    /// # Example
+    /// # Examples
     ///
     /// ```
     /// use http::StatusCode;
     /// use uniroute::HttpResponse;
     ///
-    /// let response = HttpResponse::build(StatusCode::IM_A_TEAPOT)
-    ///     .body("I'm a teapot");
+    /// let mut builder = HttpResponse::build(StatusCode::CREATED);
+    /// let response = builder.finish();
+    ///
+    /// assert_eq!(response.status(), StatusCode::CREATED);
     /// ```
-    #[inline]
     pub fn new(status: StatusCode) -> Self {
-        let mut response = Response::new(());
-        *response.status_mut() = status;
-
-        Self { response }
+        Self {
+            response: Some(empty_response(status)),
+            error: None,
+        }
     }
 
     /// Sets the response status code.
     ///
-    /// Replaces the status previously configured on this builder.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use http::StatusCode;
-    /// use uniroute::HttpResponse;
-    ///
-    /// let response = HttpResponse::Ok()
-    ///     .status(StatusCode::ACCEPTED)
-    ///     .finish();
-    /// ```
-    #[inline]
-    pub fn status(mut self, status: StatusCode) -> Self {
-        *self.response.status_mut() = status;
+    /// Returns the builder to allow further configuration.
+    pub fn status(&mut self, status: StatusCode) -> &mut Self {
+        if let Some(response) = self.inner_mut() {
+            *response.status_mut() = status;
+        }
+
         self
     }
 
-    /// Sets the HTTP version recorded in the response.
+    /// Sets the HTTP protocol version.
     ///
-    /// This changes the version metadata on the response. It does not
-    /// configure the underlying server or guarantee that the server will
-    /// transmit the response using that version.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use http::Version;
-    /// use uniroute::HttpResponse;
-    ///
-    /// let response = HttpResponse::Ok()
-    ///     .version(Version::HTTP_11)
-    ///     .body("Hello");
-    /// ```
-    #[inline]
-    pub fn version(mut self, version: Version) -> Self {
-        *self.response.version_mut() = version;
+    /// Returns the builder to allow further configuration.
+    pub fn version(&mut self, version: Version) -> &mut Self {
+        if let Some(response) = self.inner_mut() {
+            *response.version_mut() = version;
+        }
+
         self
     }
 
-    /// Inserts a response header.
+    /// Inserts a header into the response.
     ///
-    /// If a header with the same name already exists, its existing value
-    /// is replaced.
+    /// If a header with the same name already exists, its existing values
+    /// are replaced.
     ///
-    /// Use [`append_header`](Self::append_header) when multiple values for
-    /// the same header name must be retained, such as multiple `Set-Cookie`
-    /// headers.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use http::header::CONTENT_TYPE;
-    /// use http::HeaderValue;
-    /// use uniroute::HttpResponse;
-    ///
-    /// let response = HttpResponse::Ok()
-    ///     .insert_header(
-    ///         CONTENT_TYPE,
-    ///         HeaderValue::from_static("text/plain"),
-    ///     )
-    ///     .body("Hello");
-    /// ```
-    #[inline]
-    pub fn insert_header(mut self, name: HeaderName, value: HeaderValue) -> Self {
-        self.response.headers_mut().insert(name, value);
+    /// Returns the builder to allow further configuration.
+    pub fn insert_header(&mut self, name: HeaderName, value: HeaderValue) -> &mut Self {
+        if let Some(response) = self.inner_mut() {
+            response.headers_mut().insert(name, value);
+        }
+
         self
     }
 
-    /// Appends a response header without removing existing values.
+    /// Appends a header to the response.
     ///
-    /// Unlike [`insert_header`](Self::insert_header), this preserves
-    /// previously added values with the same header name.
+    /// Unlike [`insert_header`](Self::insert_header), this method preserves
+    /// existing values for the same header name.
     ///
-    /// This is useful for headers that can occur multiple times, including
-    /// `Set-Cookie`.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use http::header::SET_COOKIE;
-    /// use http::HeaderValue;
-    /// use uniroute::HttpResponse;
-    ///
-    /// let response = HttpResponse::Ok()
-    ///     .append_header(
-    ///         SET_COOKIE,
-    ///         HeaderValue::from_static("first=one; HttpOnly"),
-    ///     )
-    ///     .append_header(
-    ///         SET_COOKIE,
-    ///         HeaderValue::from_static("second=two; HttpOnly"),
-    ///     )
-    ///     .finish();
-    /// ```
-    #[inline]
-    pub fn append_header(mut self, name: HeaderName, value: HeaderValue) -> Self {
-        self.response.headers_mut().append(name, value);
+    /// Returns the builder to allow further configuration.
+    pub fn append_header(&mut self, name: HeaderName, value: HeaderValue) -> &mut Self {
+        if let Some(response) = self.inner_mut() {
+            response.headers_mut().append(name, value);
+        }
+
         self
     }
 
-    /// Removes all values associated with a response header name.
+    /// Removes all values associated with a header name.
     ///
-    /// If the header is not present, the response is left unchanged.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use http::header::CONTENT_TYPE;
-    /// use http::HeaderValue;
-    /// use uniroute::HttpResponse;
-    ///
-    /// let response = HttpResponse::Ok()
-    ///     .insert_header(
-    ///         CONTENT_TYPE,
-    ///         HeaderValue::from_static("text/plain"),
-    ///     )
-    ///     .remove_header(CONTENT_TYPE)
-    ///     .finish();
-    /// ```
-    #[inline]
-    pub fn remove_header(mut self, name: HeaderName) -> Self {
-        self.response.headers_mut().remove(name);
+    /// Returns the builder to allow further configuration.
+    pub fn remove_header(&mut self, name: HeaderName) -> &mut Self {
+        if let Some(response) = self.inner_mut() {
+            response.headers_mut().remove(name);
+        }
+
         self
     }
 
-    /// Sets the response `Content-Type` header.
+    /// Sets the response content type.
     ///
-    /// Replaces any existing `Content-Type` header. The supplied value must
-    /// be a compile-time string literal because it is converted using
-    /// [`HeaderValue::from_static`].
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use uniroute::HttpResponse;
-    ///
-    /// let response = HttpResponse::Ok()
-    ///     .content_type("text/plain; charset=utf-8")
-    ///     .body("Hello");
-    /// ```
-    #[inline]
-    pub fn content_type(self, content_type: &'static str) -> Self {
+    /// Replaces any existing `Content-Type` header with the supplied value.
+    /// The value must be a valid static HTTP header value.
+    pub fn content_type(&mut self, content_type: &'static str) -> &mut Self {
         self.insert_header(CONTENT_TYPE, HeaderValue::from_static(content_type))
-    }
-
-    /// Builds a response with a byte-oriented body.
-    ///
-    /// The supplied value is converted into [`Bytes`], wrapped in
-    /// [`Full`], and adapted to Uniroute's default boxed response body type,
-    /// [`BoxBody`](crate::types::BoxBody).
-    ///
-    /// This allows values such as strings, byte vectors, and `Bytes` to be
-    /// used as response bodies without specifying an HTTP body implementation.
-    ///
-    /// The resulting body uses [`UnirouteError`] as its error type.
-    ///
-    /// For an existing body implementation that should retain its concrete
-    /// type, use [`message_body`](Self::message_body) or
-    /// [`streaming`](Self::streaming).
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use bytes::Bytes;
-    /// use uniroute::HttpResponse;
-    ///
-    /// let response = HttpResponse::Ok().body("Hello, world!");
-    ///
-    /// let response = HttpResponse::Ok().body(Bytes::from_static(b"Hello"));
-    /// ```
-    #[inline]
-    pub fn body<T>(self, body: T) -> HttpResponse
-    where
-        T: Into<Bytes>,
-    {
-        self.finish_with_body(Full::new(body.into()))
-            .map_body(|body| -> BoxBody { Box::pin(BodyExt::map_err(body, UnirouteError::from)) })
-    }
-
-    /// Builds a response using an existing HTTP body.
-    ///
-    /// Unlike [`body`](Self::body), this method preserves the supplied
-    /// body's concrete type instead of converting it into [`BoxBody`].
-    ///
-    /// The body type is not restricted to a particular implementation by
-    /// this method. When the response is passed through a handler, its body
-    /// must also satisfy the bounds required by the handler and response
-    /// conversion APIs.
-    ///
-    /// Use this method when working with an existing body value. For
-    /// streaming bodies, [`streaming`](Self::streaming) provides an
-    /// equivalent body-preserving interface.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use bytes::Bytes;
-    /// use http_body_util::Full;
-    /// use uniroute::HttpResponse;
-    ///
-    /// let body = Full::new(Bytes::from_static(b"Hello"));
-    /// let response = HttpResponse::Ok().message_body(body);
-    /// ```
-    #[inline]
-    pub fn message_body<B>(self, body: B) -> HttpResponse<B> {
-        self.finish_with_body(body)
-    }
-
-    /// Builds a response with a custom or streaming HTTP body.
-    ///
-    /// The supplied body is retained without conversion or buffering.
-    /// This allows the response to use body implementations that produce
-    /// data incrementally.
-    ///
-    /// The body must implement [`http_body::Body`]. This method does not
-    /// impose additional `Send` or `'static` bounds; those may be required
-    /// when the response is used in a particular handler or server adapter.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use bytes::Bytes;
-    /// use http_body_util::Full;
-    /// use uniroute::HttpResponse;
-    ///
-    /// let body = Full::new(Bytes::from_static(b"Stream-compatible body"));
-    ///
-    /// let response = HttpResponse::Ok().streaming(body);
-    /// ```
-    #[inline]
-    pub fn streaming<B>(self, body: B) -> HttpResponse<B>
-    where
-        B: Body,
-    {
-        self.finish_with_body(body)
-    }
-
-    /// Serializes a value as JSON and builds a response.
-    ///
-    /// The response body contains the serialized JSON bytes and the
-    /// `Content-Type` header is set to `application/json`.
-    ///
-    /// If a `Content-Type` header was previously configured, it is replaced.
-    ///
-    /// Returns a [`serde_json::Error`] if serialization fails.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use serde::Serialize;
-    /// use uniroute::HttpResponse;
-    ///
-    /// #[derive(Serialize)]
-    /// struct User {
-    ///     id: u64,
-    ///     name: String,
-    /// }
-    ///
-    /// let user = User {
-    ///     id: 42,
-    ///     name: "Alice".into(),
-    /// };
-    ///
-    /// let response = HttpResponse::Ok().json(&user).unwrap();
-    /// ```
-    pub fn json<T>(self, value: &T) -> Result<HttpResponse, serde_json::Error>
-    where
-        T: Serialize + ?Sized,
-    {
-        let body = serde_json::to_vec(value)?;
-
-        let response = self
-            .insert_header(CONTENT_TYPE, HeaderValue::from_static("application/json"))
-            .body(Bytes::from(body));
-
-        Ok(response)
     }
 
     /// Adds a cookie to the response.
     ///
     /// The cookie is serialized and appended as a `Set-Cookie` header.
-    /// Existing `Set-Cookie` headers are preserved, so a response can
-    /// contain multiple cookies.
-    ///
-    /// The argument can be any value convertible into [`Cookie`].
-    ///
-    /// Returns an [`http::header::InvalidHeaderValue`] if the serialized
-    /// cookie cannot be represented as a valid HTTP header value.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use uniroute::{Cookie, HttpResponse};
-    ///
-    /// let response = HttpResponse::Ok()
-    ///     .cookie(Cookie::new("session", "abc123"))
-    ///     .unwrap()
-    ///     .body("Logged in");
-    /// ```
-    pub fn cookie<'c, C>(mut self, cookie: C) -> Result<Self, http::header::InvalidHeaderValue>
+    /// Existing cookies are preserved. If the cookie cannot be represented
+    /// as a valid header value, the error is stored and returned when the
+    /// response is finalized.
+    pub fn cookie<C>(&mut self, cookie: C) -> &mut Self
     where
-        C: Into<Cookie<'c>>,
+        C: Into<Cookie<'static>>,
     {
         let cookie = cookie.into();
-        let value = HeaderValue::from_bytes(cookie.to_string().as_bytes())?;
 
-        self.response.headers_mut().append(SET_COOKIE, value);
-
-        Ok(self)
+        match HeaderValue::from_str(&cookie.to_string()) {
+            Ok(value) => self.append_header(SET_COOKIE, value),
+            Err(error) => self.set_error(UnirouteError::Internal(Box::new(error))),
+        }
     }
 
-    /// Builds a response with an empty body.
+    /// Returns a reference to the response extensions.
     ///
-    /// The response body is an empty [`Bytes`] value and is converted into
-    /// Uniroute's default boxed response body type.
+    /// Extensions provide a type-based storage mechanism for attaching
+    /// application-defined data to the response.
     ///
-    /// Any status, version, or headers configured on the builder are
-    /// preserved.
+    /// Returns `None` if the response has already been taken or finalized,
+    /// or if the builder has encountered an error.
+    pub fn extensions(&self) -> Option<&http::Extensions> {
+        self.inner().map(Response::extensions)
+    }
+
+    /// Returns a mutable reference to the response extensions.
     ///
-    /// # Example
+    /// Extensions provide a type-based storage mechanism for attaching
+    /// application-defined data to the response.
     ///
-    /// ```
-    /// use uniroute::HttpResponse;
+    /// Returns `None` if the builder has encountered an error, or if the
+    /// response has already been taken or finalized.
+    pub fn extensions_mut(&mut self) -> Option<&mut http::Extensions> {
+        self.inner_mut().map(Response::extensions_mut)
+    }
+
+    /// Sets the response body.
     ///
-    /// let response = HttpResponse::NoContent().finish();
-    /// ```
-    #[inline]
-    pub fn finish(self) -> HttpResponse {
+    /// The supplied value is converted into [`Bytes`] and wrapped in a
+    /// full body. The resulting response uses Uniroute's default
+    /// type-erased [`BoxBody`].
+    pub fn body<T>(&mut self, body: T) -> HttpResponse
+    where
+        T: Into<Bytes>,
+    {
+        let body = Full::new(body.into()).map_err(UnirouteError::from);
+        let body: BoxBody = Box::pin(body);
+
+        self.finish_with_body(body)
+    }
+
+    /// Sets the response body without boxing it.
+    ///
+    /// This method preserves the concrete body type in the returned
+    /// [`HttpResponse`]. The body must produce [`Bytes`] and use
+    /// [`UnirouteError`] as its error type.
+    pub fn message_body<B>(&mut self, body: B) -> HttpResponse<B>
+    where
+        B: Body<Data = Bytes, Error = UnirouteError> + 'static,
+    {
+        self.finish_with_body(body)
+    }
+
+    /// Sets a streaming response body without boxing it.
+    ///
+    /// This method is intended for bodies that produce data incrementally.
+    /// The concrete body type is preserved in the returned
+    /// [`HttpResponse`]. The body must produce [`Bytes`] and use
+    /// [`UnirouteError`] as its error type.
+    pub fn streaming<B>(&mut self, body: B) -> HttpResponse<B>
+    where
+        B: Body<Data = Bytes, Error = UnirouteError> + 'static,
+    {
+        self.finish_with_body(body)
+    }
+
+    /// Serializes a value as JSON and sets it as the response body.
+    ///
+    /// The response content type is set to `application/json`.
+    /// If serialization fails, the error is stored and returned when the
+    /// response is finalized.
+    pub fn json<T>(&mut self, value: &T) -> HttpResponse
+    where
+        T: Serialize + ?Sized,
+    {
+        match serde_json::to_vec(value) {
+            Ok(body) => {
+                self.content_type("application/json");
+                self.body(body)
+            }
+            Err(error) => {
+                self.set_error(UnirouteError::Serialization(Box::new(error)));
+
+                let body = Full::new(Bytes::new()).map_err(UnirouteError::from);
+                let body: BoxBody = Box::pin(body);
+
+                self.finish_with_body(body)
+            }
+        }
+    }
+
+    /// Finalizes the response with an empty body.
+    ///
+    /// Any configuration error stored by the builder is associated with
+    /// the resulting response.
+    pub fn finish(&mut self) -> HttpResponse {
         self.body(Bytes::new())
     }
 
-    /// Combines the configured response metadata with the supplied body.
+    /// Takes the current response and any stored error, leaving the builder
+    /// initialized with a fresh `200 OK` response.
     ///
-    /// Consumes the builder and creates an [`HttpResponse`] containing the
-    /// configured status, headers, and HTTP version together with `body`.
+    /// This transfers the current response construction state into another
+    /// builder while allowing the original builder to be reused.
+    pub fn take(&mut self) -> Self {
+        let taken = Self {
+            response: self.response.take(),
+            error: self.error.take(),
+        };
+
+        self.response = Some(empty_response(StatusCode::OK));
+
+        taken
+    }
+
+    /// Returns the response being constructed if no error has occurred.
+    fn inner(&self) -> Option<&Response<BoxBody>> {
+        if self.error.is_some() {
+            None
+        } else {
+            self.response.as_ref()
+        }
+    }
+
+    /// Returns the response being constructed mutably if no error has
+    /// occurred.
+    fn inner_mut(&mut self) -> Option<&mut Response<BoxBody>> {
+        if self.error.is_some() {
+            None
+        } else {
+            self.response.as_mut()
+        }
+    }
+
+    /// Stores the first error encountered while building the response.
     ///
-    /// This method is used internally by the public body-building methods.
-    #[inline]
-    fn finish_with_body<B>(self, body: B) -> HttpResponse<B> {
-        let (parts, _) = self.response.into_parts();
+    /// Subsequent errors are ignored so that the original failure is
+    /// preserved and returned when the response is finalized.
+    fn set_error(&mut self, error: UnirouteError) -> &mut Self {
+        if self.error.is_none() {
+            self.error = Some(error);
+        }
+
+        self
+    }
+
+    /// Finalizes the response using the supplied body.
+    ///
+    /// If a configuration or serialization error has been stored, the
+    /// response status is changed to `500 Internal Server Error` and the
+    /// error is attached to the resulting response. The supplied body and
+    /// response metadata are retained.
+    fn finish_with_body<B>(&mut self, body: B) -> HttpResponse<B>
+    where
+        B: Body<Data = Bytes, Error = UnirouteError> + 'static,
+    {
+        let response = self
+            .response
+            .take()
+            .expect("response builder has already been finalized");
+
+        let (mut parts, _) = response.into_parts();
+
+        if let Some(error) = self.error.take() {
+            parts.status = StatusCode::INTERNAL_SERVER_ERROR;
+
+            return HttpResponse::from_response_with_error(
+                Response::from_parts(parts, body),
+                error,
+            );
+        }
 
         HttpResponse::from_response(Response::from_parts(parts, body))
     }

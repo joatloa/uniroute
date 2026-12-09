@@ -23,6 +23,9 @@ use crate::{
 /// `RegisteredRoute`, containing a clone of the endpoint's handler and
 /// middleware chain.
 pub(crate) struct RegisteredRoute {
+    /// The registered route pattern.
+    pub(crate) path: String,
+
     /// The handler invoked when this route is matched.
     handler: Box<dyn ErasedHandler>,
 
@@ -34,10 +37,9 @@ pub(crate) struct RegisteredRoute {
 }
 
 impl Clone for RegisteredRoute {
-    /// Clones the handler and middleware so the route can be copied when
-    /// the shared route table is modified through copy-on-write.
     fn clone(&self) -> Self {
         Self {
+            path: self.path.clone(),
             handler: self.handler.clone_box(),
             middlewares: self
                 .middlewares
@@ -448,9 +450,7 @@ impl Router {
     ///             "path": request.path(),
     ///         });
     ///
-    ///         HttpResponse::InternalServerError()
-    ///             .json(&body)
-    ///             .expect("failed to serialize error response")
+    ///         HttpResponse::InternalServerError().json(&body)
     ///     });
     /// ```
     pub fn on_error<F, Fut>(mut self, handler: F) -> Self
@@ -643,6 +643,7 @@ impl Router {
                 matched.value.insert(
                     method.clone(),
                     RegisteredRoute {
+                        path: path.clone(),
                         handler: handler.clone_box(),
                         middlewares: middlewares
                             .iter()
@@ -659,6 +660,7 @@ impl Router {
                     (
                         method,
                         RegisteredRoute {
+                            path: path.clone(),
                             handler: handler.clone_box(),
                             middlewares: middlewares
                                 .iter()

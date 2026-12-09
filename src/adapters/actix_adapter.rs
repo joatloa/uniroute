@@ -32,6 +32,7 @@ use http_body_util::{BodyExt, StreamBody};
 use crate::{
     HttpRequest, HttpResponse, Router,
     error::UnirouteError,
+    request::RequestHead,
     types::{BoxBody, Payload},
 };
 
@@ -55,13 +56,13 @@ fn from_actix_version(version: actix_web::http::Version) -> http::Version {
 
 /// Converts an Actix request and payload into Uniroute request components.
 ///
-/// Request metadata is copied into `http::request::Parts`. The incoming
+/// Request metadata is copied into Uniroute's [`RequestHead`]. The incoming
 /// payload is fully consumed and buffered so the resulting Uniroute
 /// [`Payload`] satisfies its `Send` requirement.
 async fn into_request(
     request: ActixHttpRequest,
     payload: web::Payload,
-) -> crate::error::Result<(http::request::Parts, Payload)> {
+) -> crate::error::Result<(RequestHead, Payload)> {
     let method = http::Method::from_bytes(request.method().as_str().as_bytes())
         .map_err(|err| UnirouteError::Internal(Box::new(err)))?;
 
@@ -71,10 +72,7 @@ async fn into_request(
         .parse::<http::Uri>()
         .map_err(|err| UnirouteError::Internal(Box::new(err)))?;
 
-    let mut builder = http::Request::builder()
-        .method(method)
-        .uri(uri)
-        .version(from_actix_version(request.version()));
+    let mut headers = http::HeaderMap::new();
 
     for (name, value) in request.headers() {
         let name = http::header::HeaderName::from_bytes(name.as_str().as_bytes())
@@ -83,13 +81,16 @@ async fn into_request(
         let value = http::header::HeaderValue::from_bytes(value.as_bytes())
             .map_err(|err| UnirouteError::Internal(Box::new(err)))?;
 
-        builder
-            .headers_mut()
-            .expect("request builder is valid")
-            .append(name, value);
+        headers.append(name, value);
     }
 
-    let (parts, _) = builder.body(())?.into_parts();
+    let head = RequestHead {
+        method,
+        uri,
+        version: from_actix_version(request.version()),
+        headers,
+        peer_addr: request.peer_addr(),
+    };
 
     // Actix's payload is not Send, so consume it before creating
     // Uniroute's Send-compatible payload.
@@ -107,7 +108,7 @@ async fn into_request(
         Ok::<_, UnirouteError>(Frame::data(body))
     })));
 
-    Ok((parts, payload))
+    Ok((head, payload))
 }
 
 // ----- Response Conversion

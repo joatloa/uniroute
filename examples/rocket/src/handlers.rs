@@ -12,13 +12,11 @@ use crate::router::{AppConfig, TodoStore};
 // -------- Health
 
 pub async fn health(config: Data<AppConfig>) -> HttpResponse {
-    HttpResponse::Ok()
-        .json(&serde_json::json!({
-            "status": "ok",
-            "app": config.app_name,
-            "version": config.version,
-        }))
-        .unwrap()
+    HttpResponse::Ok().json(&serde_json::json!({
+        "status": "ok",
+        "app": config.app_name,
+        "version": config.version,
+    }))
 }
 
 // -------- Get Todo
@@ -30,19 +28,14 @@ pub struct TodoPath {
 
 pub async fn get_todo(Path(path): Path<TodoPath>, store: Data<TodoStore>) -> HttpResponse {
     match store.todos.iter().find(|todo| todo.id == path.id) {
-        Some(todo) => HttpResponse::Ok()
-            .json(&serde_json::json!({
-                "id": todo.id,
-                "title": todo.title,
-                "completed": todo.completed,
-            }))
-            .unwrap(),
-
-        None => HttpResponse::NotFound()
-            .json(&serde_json::json!({
-                "error": "Todo not found",
-            }))
-            .unwrap(),
+        Some(todo) => HttpResponse::Ok().json(&serde_json::json!({
+            "id": todo.id,
+            "title": todo.title,
+            "completed": todo.completed,
+        })),
+        None => HttpResponse::NotFound().json(&serde_json::json!({
+            "error": "Todo not found",
+        })),
     }
 }
 
@@ -71,7 +64,7 @@ pub async fn list_todos(Query(query): Query<TodoQuery>, store: Data<TodoStore>) 
         })
         .collect();
 
-    HttpResponse::Ok().json(&todos).unwrap()
+    HttpResponse::Ok().json(&todos)
 }
 
 // -------------------- Rocket Handlers --------------------

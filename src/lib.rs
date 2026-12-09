@@ -94,7 +94,7 @@ pub use handler::Handler;
 pub mod request;
 
 /// Framework-independent representation of an incoming HTTP request.
-pub use request::HttpRequest;
+pub use request::{HttpRequest, RequestHead};
 
 // ---------- Responses
 

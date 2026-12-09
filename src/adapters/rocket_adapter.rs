@@ -21,9 +21,8 @@ use std::collections::HashMap;
 use bytes::Bytes;
 use futures_util::{StreamExt, stream};
 use http::{
-    HeaderName, HeaderValue, Method, Version,
+    HeaderName, HeaderValue, Method,
     header::{CONNECTION, CONTENT_LENGTH, TE, TRAILER, TRANSFER_ENCODING, UPGRADE},
-    request::Parts,
 };
 use http_body::Frame;
 use http_body_util::{BodyExt, StreamBody};
@@ -35,7 +34,7 @@ use rocket::{
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 
-use crate::{HttpRequest, Router, error::UnirouteError, types::Payload};
+use crate::{HttpRequest, Router, error::UnirouteError, request::RequestHead, types::Payload};
 
 /// Capacity of the Tokio duplex buffer used to stream response bodies.
 ///
@@ -96,9 +95,9 @@ impl RocketHandler {
     /// `404 Not Found`. Uniroute processing errors produce
     /// `500 Internal Server Error`.
     async fn handle_request<'r>(&self, request: &'r Request<'_>, data: Data<'r>) -> Outcome<'r> {
-        // ----- Request Parts
-        let parts = match request_parts(request) {
-            Ok(parts) => parts,
+        // ----- Request Head
+        let head = match request_head(request) {
+            Ok(head) => head,
             Err(()) => return Outcome::Error(Status::BadRequest),
         };
 
@@ -117,7 +116,7 @@ impl RocketHandler {
         })));
 
         // ----- Uniroute Request
-        let request = HttpRequest::new(parts, self.router.inner.app_data.clone(), HashMap::new());
+        let request = HttpRequest::new(head, self.router.inner.app_data.clone(), HashMap::new());
 
         // ----- Handle Request
         let response = match self.router.handle(request, payload).await {
@@ -127,7 +126,7 @@ impl RocketHandler {
         };
 
         // ----- Response Body
-        let (parts, body) = response.into_parts();
+        let (parts, body) = response.into_http_parts();
 
         let (reader, writer) = tokio::io::duplex(RESPONSE_BUFFER_SIZE);
 
@@ -200,34 +199,35 @@ fn fallback_routes(router: Router) -> Vec<Route> {
 
 // -------------------- Request Conversion --------------------
 
-/// Converts Rocket request metadata into `http::request::Parts`.
+/// Converts Rocket request metadata into a Uniroute [`RequestHead`].
 ///
-/// The request method, URI, and headers are copied into the corresponding
-/// `http` crate types. Rocket does not expose the original HTTP version
-/// through this conversion, so the resulting request uses HTTP/1.1.
+/// The request method, URI, and headers are copied into Uniroute's
+/// request head. Rocket does not expose the original HTTP version
+/// through this conversion, so HTTP/1.1 is assumed.
 ///
 /// Returns `Err(())` if the method, URI, or any header cannot be converted.
-fn request_parts(request: &Request<'_>) -> Result<Parts, ()> {
+fn request_head(request: &Request<'_>) -> Result<RequestHead, ()> {
     let method = Method::from_bytes(request.method().as_str().as_bytes()).map_err(|_| ())?;
 
-    let uri: http::Uri = request.uri().to_string().parse().map_err(|_| ())?;
+    let uri = request.uri().to_string().parse().map_err(|_| ())?;
 
-    let builder = http::Request::builder()
-        .method(method)
-        .uri(uri)
-        .version(Version::HTTP_11);
-
-    let (mut parts, ()) = builder.body(()).map_err(|_| ())?.into_parts();
+    let mut headers = http::HeaderMap::new();
 
     for header in request.headers().iter() {
         let name = HeaderName::from_bytes(header.name().as_str().as_bytes()).map_err(|_| ())?;
 
         let value = HeaderValue::from_str(header.value()).map_err(|_| ())?;
 
-        parts.headers.append(name, value);
+        headers.append(name, value);
     }
 
-    Ok(parts)
+    Ok(RequestHead {
+        method,
+        uri,
+        version: http::Version::HTTP_11,
+        headers,
+        peer_addr: request.remote(),
+    })
 }
 
 // -------------------- Response Body --------------------

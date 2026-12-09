@@ -11,9 +11,6 @@
 
 use std::{future::Future, pin::Pin};
 
-use bytes::Bytes;
-use http_body::Body;
-
 use crate::{
     HttpResponse, ToResponse,
     error::UnirouteError,
@@ -67,9 +64,9 @@ pub(crate) type HandlerFuture<'a> =
 pub trait Handler<Args>: Clone + 'static {
     /// The value produced when the handler's future completes.
     ///
-    /// This value is subsequently converted into an HTTP response through
-    /// [`ToResponse`].
-    type Output;
+    /// The value must implement [`ToResponse`] so it can be converted
+    /// into an HTTP response.
+    type Output: ToResponse;
 
     /// The future returned by the handler.
     ///
@@ -92,6 +89,7 @@ macro_rules! factory_tuple {
         where
             Func: Fn($($param),*) -> Fut + Clone + 'static,
             Fut: Future + Send,
+            Fut::Output: ToResponse,
         {
             type Output = Fut::Output;
             type Future = Fut;
@@ -179,28 +177,21 @@ where
     }
 }
 
-impl<F, Args, R> ErasedHandler for HandlerAdapter<F, Args>
+impl<F, Args> ErasedHandler for HandlerAdapter<F, Args>
 where
     F: Handler<Args> + Send + Sync,
     Args: Extract + Send + 'static,
     Args::Error: Into<UnirouteError>,
-    R: ToResponse + 'static,
-    F: Handler<Args, Output = R>,
-    R::Body: Body<Data = Bytes> + Send + 'static,
-    <R::Body as Body>::Error: Into<UnirouteError>,
 {
     /// Extracts the handler arguments, invokes the handler, and converts
     /// its output into a response with a boxed body.
     fn call<'a>(&'a self, req: &'a HttpRequest, payload: &'a mut Payload) -> HandlerFuture<'a> {
         Box::pin(async move {
-            // Extract the arguments required by the handler.
             let args = Args::extract(req, payload).await.map_err(Into::into)?;
 
-            // Invoke the handler and convert its output into an HTTP response.
             let response = self.handler.call(args).await.to_response();
 
-            // Preserve the response metadata while erasing its body type.
-            let (parts, body) = response.into_parts();
+            let (parts, body) = response.into_http_parts();
 
             let body: BoxBody = Box::pin(http_body_util::BodyExt::map_err(body, Into::into));
 

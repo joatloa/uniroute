@@ -23,7 +23,9 @@ use futures_util::StreamExt;
 use http_body_util::StreamBody;
 use tokio::net::TcpListener;
 
-use crate::{HttpRequest, HttpResponse, Router, UnirouteError, types::Payload};
+use crate::{
+    HttpRequest, HttpResponse, Router, UnirouteError, request::RequestHead, types::Payload,
+};
 
 // -------------------- Server --------------------
 
@@ -95,6 +97,14 @@ pub async fn handler(
     // ----- Request Parts
     let (parts, body) = request.into_parts();
 
+    let head = RequestHead {
+        method: parts.method,
+        uri: parts.uri,
+        version: parts.version,
+        headers: parts.headers,
+        peer_addr: None,
+    };
+
     // ----- Request Body
     let payload: Payload = Box::pin(StreamBody::new(body.into_data_stream().map(|result| {
         result
@@ -103,7 +113,7 @@ pub async fn handler(
     })));
 
     // ----- Uniroute Request
-    let request = HttpRequest::new(parts, router.inner.app_data.clone(), HashMap::new());
+    let request = HttpRequest::new(head, router.inner.app_data.clone(), HashMap::new());
 
     // ----- Handle Request
     let response = router
@@ -128,7 +138,7 @@ pub async fn handler(
 /// The response status and headers are preserved, and the Uniroute body
 /// is wrapped in Axum's [`Body`] type.
 fn into_axum_response(response: HttpResponse) -> Result<Response<Body>, StatusCode> {
-    let (parts, body) = response.into_parts();
+    let (parts, body) = response.into_http_parts();
 
     let body = Body::new(body);
 

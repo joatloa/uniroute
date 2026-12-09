@@ -172,6 +172,8 @@ async fn dispatch(
             .finish());
     };
 
+    request.set_match_pattern(route.path.clone());
+
     // Populate route parameters before endpoint middleware executes.
     *request.match_info_mut() = matched
         .params
@@ -243,9 +245,7 @@ fn openapi_response(
     .map_err(|error| UnirouteError::Internal(Box::new(error)))?;
 
     if is_json {
-        let response = HttpResponse::Ok()
-            .json(&document)
-            .map_err(|error| UnirouteError::Serialization(Box::new(error)))?;
+        let response = HttpResponse::Ok().json(&document);
 
         return Ok(Some(response));
     }

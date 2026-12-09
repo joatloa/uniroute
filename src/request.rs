@@ -13,29 +13,99 @@
 
 use std::{
     collections::HashMap,
+    net::SocketAddr,
     sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard},
 };
 
+use cookie::Cookie;
 use http::{
     Method, Uri, Version,
-    header::{CONTENT_LENGTH, CONTENT_TYPE, HOST, HeaderMap},
-    request::Parts,
+    header::{CONTENT_LENGTH, CONTENT_TYPE, COOKIE, HOST, HeaderMap},
 };
 
 use crate::Extensions;
 
+/// Represents the metadata associated with an incoming HTTP request.
+///
+/// `RequestHead` contains the HTTP method, URI, version, headers, and
+/// optional peer address. It does not contain the request body.
+///
+/// The fields are public so adapters can construct and populate a request
+/// head directly.
+///
+/// # Example
+///
+/// ```
+/// use http::{Method, Uri, Version, header::HeaderMap};
+/// use uniroute::RequestHead;
+///
+/// let head = RequestHead {
+///     method: Method::GET,
+///     uri: Uri::from_static("/users"),
+///     version: Version::HTTP_11,
+///     headers: HeaderMap::new(),
+///     peer_addr: None,
+/// };
+/// ```
+#[derive(Debug, Clone)]
+pub struct RequestHead {
+    /// The HTTP method of the request.
+    pub method: Method,
+
+    /// The request URI.
+    ///
+    /// The URI may contain the request path, query string, authority,
+    /// and scheme, depending on the request target and adapter.
+    pub uri: Uri,
+
+    /// The HTTP version used by the request.
+    pub version: Version,
+
+    /// The headers received with the request.
+    pub headers: HeaderMap,
+
+    /// The address of the peer that established the connection.
+    ///
+    /// This is `None` when the underlying adapter does not provide
+    /// the peer address.
+    pub peer_addr: Option<SocketAddr>,
+}
+
+impl Default for RequestHead {
+    fn default() -> Self {
+        Self {
+            method: Method::default(),
+            uri: Uri::default(),
+            version: Version::HTTP_11,
+            headers: HeaderMap::new(),
+            peer_addr: None,
+        }
+    }
+}
+
+impl RequestHead {
+    /// Returns the request headers.
+    pub fn headers(&self) -> &HeaderMap {
+        &self.headers
+    }
+
+    /// Returns mutable access to the request headers.
+    pub fn headers_mut(&mut self) -> &mut HeaderMap {
+        &mut self.headers
+    }
+}
+
 /// Represents an incoming HTTP request.
 ///
-/// `HttpRequest` provides access to the request's HTTP metadata, matched
-/// route parameters, request-scoped extensions, and shared application data.
+/// `HttpRequest` provides access to the HTTP request head, matched route
+/// parameters, request-scoped extensions, and shared application data.
 ///
 /// Cloning an `HttpRequest` creates another handle to the same underlying
 /// request state. Changes to route parameters or request extensions are
 /// therefore visible through all clones of the request.
 ///
-/// The request's HTTP metadata (method, URI, version, and headers) is
-/// immutable after the request is created. Middleware can inspect this
-/// metadata but cannot modify it through `HttpRequest`.
+/// The request head is immutable after the request is created. Middleware
+/// can inspect its metadata but cannot modify it through `HttpRequest`.
 ///
 /// The request body is managed separately through
 /// [`Payload`](crate::types::Payload) and is made available to extractors
@@ -43,10 +113,11 @@ use crate::Extensions;
 ///
 /// # Request data
 ///
-/// - **Request metadata** contains the HTTP method, URI, version, and headers.
-///   This metadata is immutable.
-/// - **Route parameters** contain the values captured when matching the route.
-///   They can be inspected or modified through the route-parameter accessors.
+/// - **Request head** contains the HTTP method, URI, version, headers,
+///   and optional peer address.
+/// - **Route parameters** contain the values captured when matching the
+///   route. They can be inspected or modified through the route-parameter
+///   accessors.
 /// - **Request extensions** store typed, request-scoped values that can be
 ///   shared between middleware, hooks, and handlers.
 /// - **Application data** provides access to values shared across requests.
@@ -72,13 +143,13 @@ pub struct HttpRequest {
 
 /// The shared internal state of an [`HttpRequest`].
 ///
-/// HTTP metadata is stored directly, while route parameters and
+/// The request head is immutable, while route parameters and
 /// request-scoped extensions use read-write locks so they can be accessed
 /// and modified through shared request handles.
 #[derive(Debug)]
 struct HttpRequestInner {
     /// Immutable HTTP request metadata.
-    parts: Parts,
+    head: RequestHead,
 
     /// Typed values associated with this request.
     extensions: RwLock<Extensions>,
@@ -88,10 +159,13 @@ struct HttpRequestInner {
 
     /// Parameters captured during route matching.
     match_info: RwLock<HashMap<String, String>>,
+
+    /// The registered route pattern matched by this request.
+    match_pattern: RwLock<Option<String>>,
 }
 
 impl HttpRequest {
-    /// Creates a new request from its HTTP parts, application data,
+    /// Creates a new request from its head, application data,
     /// and matched route parameters.
     ///
     /// The request starts with an empty set of request-scoped extensions.
@@ -99,28 +173,38 @@ impl HttpRequest {
     /// This constructor is internal because requests are created by
     /// Uniroute's request-processing pipeline.
     pub(crate) fn new(
-        parts: Parts,
+        head: RequestHead,
         app_data: Arc<Extensions>,
         match_info: HashMap<String, String>,
     ) -> Self {
         Self {
             inner: Arc::new(HttpRequestInner {
-                parts,
+                head,
                 extensions: RwLock::new(Extensions::default()),
                 app_data,
                 match_info: RwLock::new(match_info),
+                match_pattern: RwLock::new(None),
             }),
         }
+    }
+
+    // ----- Request head
+
+    /// Returns the request head.
+    ///
+    /// The request head contains the HTTP method, URI, version, headers,
+    /// and optional peer address.
+    ///
+    /// The returned reference provides read-only access to the metadata.
+    pub fn head(&self) -> &RequestHead {
+        &self.inner.head
     }
 
     // ----- Request metadata
 
     /// Returns the HTTP method of the request.
-    ///
-    /// The returned reference points to the immutable method stored
-    /// in the request.
     pub fn method(&self) -> &Method {
-        &self.inner.parts.method
+        &self.inner.head.method
     }
 
     /// Returns the request URI.
@@ -128,12 +212,12 @@ impl HttpRequest {
     /// The URI contains the request target, including its path, optional
     /// query string, and optional authority and scheme components.
     pub fn uri(&self) -> &Uri {
-        &self.inner.parts.uri
+        &self.inner.head.uri
     }
 
     /// Returns the HTTP version used by the request.
     pub fn version(&self) -> Version {
-        self.inner.parts.version
+        self.inner.head.version
     }
 
     /// Returns the request headers.
@@ -141,14 +225,22 @@ impl HttpRequest {
     /// The returned header map provides read-only access to the headers
     /// received with the request.
     pub fn headers(&self) -> &HeaderMap {
-        &self.inner.parts.headers
+        &self.inner.head.headers
+    }
+
+    /// Returns the address of the peer that established the connection.
+    ///
+    /// Returns `None` when the underlying adapter does not provide
+    /// the peer address.
+    pub fn peer_addr(&self) -> Option<SocketAddr> {
+        self.inner.head.peer_addr
     }
 
     /// Returns the path component of the request URI.
     ///
     /// The returned path does not include the query string.
     pub fn path(&self) -> &str {
-        self.inner.parts.uri.path()
+        self.inner.head.uri.path()
     }
 
     /// Returns the query string of the request URI.
@@ -161,7 +253,7 @@ impl HttpRequest {
     /// For a request URI of `/search?q=rust`, this method returns
     /// `q=rust`.
     pub fn query_string(&self) -> &str {
-        self.inner.parts.uri.query().unwrap_or_default()
+        self.inner.head.uri.query().unwrap_or_default()
     }
 
     /// Returns the host of the request.
@@ -173,13 +265,13 @@ impl HttpRequest {
     /// Returns `None` when neither source provides a usable host.
     pub fn host(&self) -> Option<&str> {
         self.inner
-            .parts
+            .head
             .uri
             .authority()
             .map(|authority| authority.host())
             .or_else(|| {
                 self.inner
-                    .parts
+                    .head
                     .headers
                     .get(HOST)
                     .and_then(|value| value.to_str().ok())
@@ -191,7 +283,7 @@ impl HttpRequest {
     /// Examples include `http` and `https`. Returns `None` when the URI
     /// does not contain a scheme.
     pub fn scheme(&self) -> Option<&str> {
-        self.inner.parts.uri.scheme_str()
+        self.inner.head.uri.scheme_str()
     }
 
     /// Returns whether the request uses HTTPS.
@@ -210,7 +302,7 @@ impl HttpRequest {
     /// as a valid UTF-8 string.
     pub fn content_type(&self) -> Option<&str> {
         self.inner
-            .parts
+            .head
             .headers
             .get(CONTENT_TYPE)
             .and_then(|value| value.to_str().ok())
@@ -222,7 +314,7 @@ impl HttpRequest {
     /// 64-bit integer. Returns `None` if the header is absent or invalid.
     pub fn content_length(&self) -> Option<u64> {
         self.inner
-            .parts
+            .head
             .headers
             .get(CONTENT_LENGTH)
             .and_then(|value| value.to_str().ok())
@@ -288,6 +380,99 @@ impl HttpRequest {
             .cloned()
     }
 
+    // ----- Route matching
+
+    /// Returns the registered route pattern matched by this request.
+    ///
+    /// For example, if the registered route is `/users/{id}` and the
+    /// request path is `/users/42`, this method returns
+    /// `Some("/users/{id}".to_string())`.
+    ///
+    /// Returns `None` when no registered route has been matched.
+    pub fn match_pattern(&self) -> Option<String> {
+        self.inner
+            .match_pattern
+            .read()
+            .expect("request match_pattern lock poisoned")
+            .clone()
+    }
+
+    /// Sets the matched route pattern.
+    ///
+    /// This is called internally by the request dispatcher.
+    pub(crate) fn set_match_pattern(&self, pattern: String) {
+        *self
+            .inner
+            .match_pattern
+            .write()
+            .expect("request match_pattern lock poisoned") = Some(pattern);
+    }
+
+    // ----- Cookies
+
+    /// Returns all cookies in the request.
+    ///
+    /// Cookie values are percent-decoded before being returned.
+    /// Invalid cookie entries are ignored.
+    pub fn cookies(&self) -> Vec<Cookie<'static>> {
+        self.parse_cookies(true)
+    }
+
+    /// Returns all cookies in the request without percent-decoding.
+    ///
+    /// Invalid cookie entries are ignored.
+    pub fn cookies_raw(&self) -> Vec<Cookie<'static>> {
+        self.parse_cookies(false)
+    }
+
+    /// Returns a cookie by name.
+    ///
+    /// The cookie value is percent-decoded before being returned.
+    /// Returns `None` if the cookie does not exist or cannot be parsed.
+    pub fn cookie(&self, name: &str) -> Option<Cookie<'static>> {
+        self.cookies()
+            .into_iter()
+            .find(|cookie| cookie.name() == name)
+    }
+
+    /// Returns a cookie by name without percent-decoding its value.
+    ///
+    /// Returns `None` if the cookie does not exist or cannot be parsed.
+    pub fn cookie_raw(&self, name: &str) -> Option<Cookie<'static>> {
+        self.cookies_raw()
+            .into_iter()
+            .find(|cookie| cookie.name() == name)
+    }
+
+    /// Parses the request's Cookie headers.
+    ///
+    /// When `decode` is `true`, cookie values are percent-decoded.
+    fn parse_cookies(&self, decode: bool) -> Vec<Cookie<'static>> {
+        let mut cookies = Vec::new();
+
+        for header in self.headers().get_all(COOKIE).iter() {
+            let Ok(value) = header.to_str() else {
+                continue;
+            };
+
+            if decode {
+                cookies.extend(
+                    Cookie::split_parse_encoded(value)
+                        .filter_map(Result::ok)
+                        .map(Cookie::into_owned),
+                );
+            } else {
+                cookies.extend(
+                    Cookie::split_parse(value)
+                        .filter_map(Result::ok)
+                        .map(Cookie::into_owned),
+                );
+            }
+        }
+
+        cookies
+    }
+
     // ----- Request extensions
 
     /// Returns the request-scoped extensions.
@@ -350,7 +535,7 @@ impl HttpRequest {
             .cloned()
     }
 
-    // ----- Application Data
+    // ----- Application data
 
     /// Returns shared application data of type `T`, if registered.
     ///

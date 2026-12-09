@@ -46,7 +46,7 @@ fn response_can_be_converted_from_bytes() {
 fn cookie_builder_accepts_cookie() {
     // ----- Setup
     let cookie = Cookie::new("session", "abc");
-    let response = HttpResponse::Ok().cookie(cookie).unwrap().finish();
+    let response = HttpResponse::Ok().cookie(cookie).finish();
 
     // ----- Verify Response
     assert!(response.headers().contains_key(http::header::SET_COOKIE));

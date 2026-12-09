@@ -180,6 +180,8 @@ The router validates endpoint registration and reports errors such as duplicate 
 
 Handlers are asynchronous functions that receive their arguments through Uniroute's extractor system.
 
+Handlers can return any type implementing `ToResponse`. This includes strings, byte buffers, `HttpResponse`, `HttpResponseBuilder`, `Option<T>`, and `Result<T, E>`, as well as custom response types.
+
 ```rust
 use uniroute::{extract::Data, HttpResponse};
 
@@ -190,7 +192,18 @@ async fn get_application_name(
         .json(&serde_json::json!({
             "name": name.as_str()
         }))
-        .unwrap()
+}
+
+async fn hello() -> &'static str {
+    "Hello, world!"
+}
+
+async fn get_user() -> Option<String> {
+    Some("Alice".to_string())
+}
+
+async fn create_user() -> Result<HttpResponse, HttpResponse> {
+    Ok(HttpResponse::Created().body("User created"))
 }
 ```
 
