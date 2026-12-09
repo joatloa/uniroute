@@ -49,6 +49,13 @@ use crate::{error::UnirouteError, request::HttpRequest, types::Payload};
 #[derive(Clone)]
 pub struct Data<T>(pub Arc<T>);
 
+impl<T> Data<T> {
+    /// Consumes the Data extractor and returns the deserialized value.
+    pub fn into_inner(self) -> Arc<T> {
+        self.0
+    }
+}
+
 /// Provides shared access to the application data.
 impl<T> Deref for Data<T> {
     type Target = T;

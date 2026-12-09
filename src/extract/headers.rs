@@ -40,6 +40,13 @@ use crate::{HttpRequest, error::UnirouteError, extract::Extract, types::Payload}
 #[derive(Debug, Clone)]
 pub struct Headers(pub HeaderMap);
 
+impl Headers {
+    /// Consumes the Headers extractor and returns the deserialized value.
+    pub fn into_inner(self) -> HeaderMap {
+        self.0
+    }
+}
+
 /// Provides shared access to the extracted header map.
 impl Deref for Headers {
     type Target = HeaderMap;

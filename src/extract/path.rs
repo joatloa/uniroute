@@ -46,6 +46,13 @@ use crate::{error::UnirouteError, request::HttpRequest, types::Payload};
 /// [`UnirouteError::Extractor`].
 pub struct Path<T>(pub T);
 
+impl<T> Path<T> {
+    /// Consumes the Path extractor and returns the deserialized value.
+    pub fn into_inner(self) -> T {
+        self.0
+    }
+}
+
 /// Provides shared access to the deserialized path parameters.
 impl<T> Deref for Path<T> {
     type Target = T;

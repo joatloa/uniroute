@@ -49,6 +49,13 @@ use crate::{error::UnirouteError, request::HttpRequest, types::Payload};
 /// It does not consume or inspect the request body.
 pub struct Query<T>(pub T);
 
+impl<T> Query<T> {
+    /// Consumes the Query extractor and returns the deserialized value.
+    pub fn into_inner(self) -> T {
+        self.0
+    }
+}
+
 /// Provides shared access to the deserialized query parameters.
 impl<T> Deref for Query<T> {
     type Target = T;

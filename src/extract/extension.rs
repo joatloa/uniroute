@@ -46,6 +46,13 @@ use crate::{error::UnirouteError, request::HttpRequest, types::Payload};
 /// extensions. The failure is returned as [`UnirouteError::Extractor`].
 pub struct Extension<T>(pub T);
 
+impl<T> Extension<T> {
+    /// Consumes the Extension extractor and returns the deserialized value.
+    pub fn into_inner(self) -> T {
+        self.0
+    }
+}
+
 /// Provides shared access to the extracted extension value.
 impl<T> Deref for Extension<T> {
     type Target = T;

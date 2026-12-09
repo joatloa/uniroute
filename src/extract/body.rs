@@ -51,6 +51,13 @@ use crate::{error::UnirouteError, request::HttpRequest, types::Payload};
 /// deserialization errors are wrapped in [`UnirouteError::Extractor`].
 pub struct Json<T>(pub T);
 
+impl<T> Json<T> {
+    /// Consumes the JSON extractor and returns the deserialized value.
+    pub fn into_inner(self) -> T {
+        self.0
+    }
+}
+
 /// Provides shared access to the deserialized JSON value.
 impl<T> Deref for Json<T> {
     type Target = T;
