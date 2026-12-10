@@ -1,16 +1,20 @@
 //! Error types used throughout Uniroute.
 //!
-//! This module provides a common error type for failures encountered while
-//! building responses, processing request and response bodies, executing
-//! handlers, and extracting handler arguments.
+//! This module provides a common error type for failures encountered during
+//! request processing, body handling, extraction, and response construction.
+//! Applications can also use its variants to classify errors from custom
+//! middleware and integrations.
 
 use std::convert::Infallible;
 
 /// The error type used throughout Uniroute.
 ///
-/// `UnirouteError` provides a common representation for errors originating
-/// from HTTP operations, body processing, serialization, deserialization,
-/// handler execution, and extraction.
+/// `UnirouteError` provides a common representation for failures in request
+/// processing and response construction. Built-in extractors report parsing
+/// and deserialization failures as [`Extractor`](Self::Extractor), while
+/// response-builder failures are retained on the resulting [`HttpResponse`](crate::HttpResponse).
+/// Applications can also use the variants to classify errors from their own
+/// middleware or integration code.
 ///
 /// Errors originating from external libraries or user-defined code can be
 /// stored as boxed source errors. This preserves the underlying error so
@@ -25,7 +29,8 @@ use std::convert::Infallible;
 /// - [`Deserialization`](Self::Deserialization): An error encountered while
 ///   deserializing data.
 /// - [`User`](Self::User): An error originating from user-provided code.
-/// - [`Handler`](Self::Handler): An error returned during handler execution.
+/// - [`Handler`](Self::Handler): An application-defined error classified as
+///   a handler failure; it is not produced automatically from `Result::Err`.
 /// - [`Extractor`](Self::Extractor): An error encountered while extracting
 ///   a handler argument.
 /// - [`Internal`](Self::Internal): An internal framework error.
@@ -64,6 +69,9 @@ pub enum UnirouteError {
 
     /// An error encountered while deserializing data.
     ///
+    /// This variant is available for application and integration code that
+    /// wants to distinguish deserialization failures. Built-in extractors
+    /// currently wrap their deserialization failures in [`Extractor`](Self::Extractor).
     /// The original error is retained as the source.
     #[error("deserialization error: {0}")]
     Deserialization(#[source] BoxError),
@@ -74,9 +82,14 @@ pub enum UnirouteError {
     #[error("user error: {0}")]
     User(#[source] BoxError),
 
-    /// An error encountered while executing a request handler.
+    /// An application-defined error classified as a handler failure.
     ///
-    /// The original handler error is retained as the source.
+    /// Built-in route handlers convert their return values through
+    /// [`ToResponse`](crate::ToResponse);
+    /// a handler's `Result::Err` is not automatically wrapped in this
+    /// variant or propagated as a pipeline error. Use this variant when
+    /// application or integration code explicitly needs this classification.
+    /// The original error is retained as the source.
     #[error("handler error: {0}")]
     Handler(#[source] BoxError),
 

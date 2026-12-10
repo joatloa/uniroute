@@ -37,6 +37,9 @@ use crate::{
 ///
 /// Native Axum routes retain their normal routing precedence. Only
 /// requests that reach the fallback handler are forwarded to Uniroute.
+/// The supplied `app` must already register [`handler`] as its fallback;
+/// this method layers the given Uniroute router as an [`Extension`] and then
+/// starts serving on `listener`.
 ///
 /// # Arguments
 ///
@@ -90,6 +93,10 @@ pub async fn serve(listener: TcpListener, app: AxumRouter, router: Router) -> io
 /// If Uniroute does not match the request, an empty `404 Not Found`
 /// response is returned. Errors during Uniroute request handling are
 /// mapped to `500 Internal Server Error`.
+///
+/// The request body is forwarded as a stream rather than buffered by this
+/// adapter. The peer address is not populated, so
+/// [`HttpRequest::peer_addr`] returns `None` for requests handled here.
 pub async fn handler(
     Extension(router): Extension<Router>,
     request: Request<Body>,

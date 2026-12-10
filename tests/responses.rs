@@ -1,4 +1,4 @@
-use http::{HeaderValue, StatusCode, header::CONTENT_TYPE};
+use http::{StatusCode, header::CONTENT_TYPE};
 use uniroute::{Cookie, HttpResponse, ToResponse};
 
 // -------------------- Response Construction --------------------
@@ -7,7 +7,7 @@ use uniroute::{Cookie, HttpResponse, ToResponse};
 fn response_builder_sets_status_and_headers() {
     // ----- Setup
     let response = HttpResponse::build(StatusCode::CREATED)
-        .insert_header(CONTENT_TYPE, HeaderValue::from_static("text/plain"))
+        .content_type("text/plain")
         .body("created");
 
     // ----- Verify Response

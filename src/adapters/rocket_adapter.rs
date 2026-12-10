@@ -8,13 +8,18 @@
 //!
 //! Rocket request data is read into an owned buffer before being passed
 //! to Uniroute. This allows the resulting [`Payload`] to satisfy Uniroute's
-//! `Send` requirement.
+//! `Send` requirement. The read is bounded by Rocket's `limits.bytes` limit,
+//! so configure that limit for the largest request body your API should accept.
 //!
 //! # Response body handling
 //!
 //! Uniroute response bodies are copied into a Tokio duplex stream. Rocket
 //! consumes the read half as its streamed response body, while a spawned
-//! task writes body data into the other half.
+//! task writes body data into the other half. Hop-by-hop headers,
+//! `Content-Length` (the body is streamed), and header values that cannot be
+//! represented as UTF-8 strings are omitted during conversion. If the
+//! Uniroute body stream fails, copying stops; the adapter cannot replace the
+//! response with a new status after streaming has begun.
 
 use std::collections::HashMap;
 
@@ -48,7 +53,16 @@ const RESPONSE_BUFFER_SIZE: usize = 64 * 1024;
 ///
 /// The adapter mounts low-priority fallback routes for the supported HTTP
 /// methods. Native Rocket routes retain precedence over these fallback
-/// routes.
+/// routes. The fallback covers `GET`, `POST`, `PUT`, `DELETE`, `PATCH`,
+/// `HEAD`, `OPTIONS`, `TRACE`, and `CONNECT`; other methods are not registered
+/// by this adapter.
+///
+/// Rocket request bodies are read up to the configured `limits.bytes` limit.
+/// The adapter represents the request version as HTTP/1.1. It omits
+/// hop-by-hop response headers, `Content-Length` because the response body
+/// is streamed, and response header values that are not valid UTF-8. If the
+/// response body stream fails, copying stops and the failure cannot be
+/// converted into a different HTTP status.
 ///
 /// The returned value is Rocket's launched application.
 ///
@@ -235,7 +249,9 @@ fn request_head(request: &Request<'_>) -> Result<RequestHead, ()> {
 /// Copies a Uniroute response body into the write half of a duplex stream.
 ///
 /// The stream is consumed frame by frame. If the body produces an error
-/// or the reader side is closed, copying stops.
+/// or the reader side is closed, copying stops. Body errors are not surfaced
+/// as a new HTTP response because Rocket's response has already been
+/// constructed for streaming.
 async fn pump_response_body(body: crate::types::BoxBody, mut writer: DuplexStream) {
     let mut body = body.into_data_stream();
 

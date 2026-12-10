@@ -44,10 +44,13 @@ use crate::{error::UnirouteError, request::HttpRequest, types::Payload};
 /// into a form accepted by `serde_urlencoded`, or if they cannot be
 /// deserialized into `T`. These failures are returned as
 /// [`UnirouteError::Extractor`].
-pub struct Path<T>(pub T);
+pub struct Path<T>(
+    /// The owned value deserialized from the matched route parameters.
+    pub T,
+);
 
 impl<T> Path<T> {
-    /// Consumes the Path extractor and returns the deserialized value.
+    /// Consumes the wrapper and returns the owned path-parameter value.
     pub fn into_inner(self) -> T {
         self.0
     }

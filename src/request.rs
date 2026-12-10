@@ -288,9 +288,11 @@ impl HttpRequest {
 
     /// Returns whether the request uses HTTPS.
     ///
-    /// This checks the URI scheme and performs a case-insensitive
-    /// comparison against `https`. Returns `false` when no scheme
-    /// is available.
+    /// This checks only the URI scheme and performs a case-insensitive
+    /// comparison against `https`. It does not inspect the underlying TLS
+    /// connection or proxy headers. Adapters commonly provide origin-form
+    /// request URIs without a scheme, in which case this method returns
+    /// `false` even when the external connection used HTTPS.
     pub fn is_secure(&self) -> bool {
         self.scheme()
             .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https"))

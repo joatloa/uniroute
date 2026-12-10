@@ -11,8 +11,8 @@ use crate::{error::UnirouteError, request::HttpRequest, types::Payload};
 
 /// Extracts application data registered on a [`Router`](crate::Router).
 ///
-/// Application data is registered using [`Router::app_data`] and stored
-/// behind an [`Arc`]. This allows the same value to be shared across
+/// Application data is registered using
+/// [`Router::app_data`](crate::Router::app_data) and stored behind an [`Arc`]. This allows the same value to be shared across
 /// requests without copying the underlying application data.
 ///
 /// `Data<T>` wraps an `Arc<T>` and implements [`Deref`], providing direct
@@ -20,7 +20,7 @@ use crate::{error::UnirouteError, request::HttpRequest, types::Payload};
 /// underlying `T`.
 ///
 /// The requested type must match the type registered with
-/// [`Router::app_data`].
+/// [`Router::app_data`](crate::Router::app_data).
 ///
 /// # Example
 ///
@@ -47,10 +47,16 @@ use crate::{error::UnirouteError, request::HttpRequest, types::Payload};
 /// `T` must implement `Send + Sync + 'static`. These bounds allow the
 /// application data to be shared safely across requests and threads.
 #[derive(Clone)]
-pub struct Data<T>(pub Arc<T>);
+pub struct Data<T>(
+    /// The shared pointer to the registered application data.
+    pub Arc<T>,
+);
 
 impl<T> Data<T> {
-    /// Consumes the Data extractor and returns the deserialized value.
+    /// Consumes the wrapper and returns its `Arc<T>`.
+    ///
+    /// This transfers the shared pointer; it does not clone or unwrap the
+    /// underlying application-data value.
     pub fn into_inner(self) -> Arc<T> {
         self.0
     }

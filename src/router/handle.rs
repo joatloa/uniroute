@@ -1,6 +1,6 @@
 use std::{collections::HashMap, sync::Arc};
 
-use http::{HeaderValue, Method, header::ALLOW};
+use http::{Method, header::ALLOW};
 use matchit::Router as PathRouter;
 use utoipa::openapi::OpenApi;
 
@@ -164,11 +164,8 @@ async fn dispatch(
             .collect::<Vec<_>>()
             .join(", ");
 
-        let value =
-            HeaderValue::from_str(&allow).map_err(|err| UnirouteError::Internal(Box::new(err)))?;
-
         return Ok(HttpResponse::MethodNotAllowed()
-            .insert_header(ALLOW, value)
+            .insert_header((ALLOW, allow))
             .finish());
     };
 
@@ -230,7 +227,7 @@ fn openapi_response(
 
     if method != &Method::GET {
         let response = HttpResponse::MethodNotAllowed()
-            .insert_header(ALLOW, HeaderValue::from_static("GET"))
+            .insert_header((ALLOW, "GET"))
             .finish();
 
         return Ok(Some(response));

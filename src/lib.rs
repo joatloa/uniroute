@@ -1,31 +1,38 @@
 #![deny(missing_docs)]
 
-//! Uniroute is a lightweight, backend-independent HTTP routing framework.
+//! Uniroute is a backend-independent HTTP routing and handler layer for Rust.
 //!
-//! It provides route registration, asynchronous request handlers, typed
-//! request extractors, response construction, middleware, request and
-//! response hooks, centralized error handling, and OpenAPI document
-//! generation.
+//! It is designed primarily for library authors and applications that want
+//! to define an HTTP API independently of the server framework that accepts
+//! connections. Uniroute owns endpoint registration, request extraction,
+//! middleware, hooks, and response conversion; an adapter connects that
+//! pipeline to Actix Web, Axum, or Rocket. The host framework continues to
+//! own its listener, runtime, and server configuration.
 //!
-//! Uniroute separates application configuration from the HTTP server
-//! backend. A [`Router`] stores the application's route configuration,
-//! shared application data, middleware, and hooks, and processes incoming
-//! requests independently of the server framework.
+//! This separation is useful when a library should expose one reusable HTTP
+//! API without forcing downstream applications to adopt a particular server
+//! framework. It is not intended to replace the host framework's complete
+//! server or ecosystem.
 //!
-//! The framework integrates with different HTTP server backends through
-//! its adapters. This allows the same Uniroute routes and handlers to be
-//! used with supported HTTP server frameworks.
+//! A [`Router`] stores routes, shared application data, middleware, hooks,
+//! and OpenAPI configuration. Incoming requests are dispatched through this
+//! common pipeline regardless of which supported adapter forwards them.
 //!
 //! # Example
 //!
+//! Define an endpoint independently of the server framework. An application
+//! can later pass this router to one of the adapters in [`adapters`].
+//!
 //! ```
-//! use uniroute::{Endpoint, Method, Router};
+//! use uniroute::{Endpoint, HttpResponse, Method, Router};
 //!
 //! let router = Router::new()
 //!     .endpoint(
-//!         Endpoint::path("/hello")
+//!         Endpoint::path("/health")
 //!             .method(Method::GET)
-//!             .handler(|| async { "Hello, world!".to_string() })
+//!             .handler(|| async {
+//!                 HttpResponse::Ok().json(&serde_json::json!({ "status": "ok" }))
+//!             }),
 //!     )
 //!     .unwrap();
 //! ```
@@ -47,15 +54,27 @@
 //! - [`Extensions`] stores type-indexed application and request-scoped data.
 //! - [`Payload`] represents an incoming request body.
 //!
+//! # Request lifecycle
+//!
+//! Requests pass through router-level middleware, the optional on-request
+//! hook, built-in OpenAPI route resolution, route matching, endpoint-level
+//! middleware, extractor execution, and the selected handler. A successful
+//! handler response can then pass through the on-response hook before it
+//! unwinds through endpoint and router middleware. Errors propagated by the
+//! pipeline can be converted into responses by the on-error hook.
+//!
+//! A path that does not match produces `404 Not Found`; a matching path with
+//! an unsupported method produces `405 Method Not Allowed` and an `Allow`
+//! header. These dispatch outcomes are ordinary responses, not pipeline
+//! errors.
+//!
 //! # Application configuration
 //!
-//! A router can be configured with:
-//!
-//! - Endpoints and their supported HTTP methods.
-//! - Shared application data.
-//! - Router-level and endpoint-level middleware.
-//! - Request, response, and error hooks.
-//! - OpenAPI metadata and built-in documentation routes.
+//! A router can be configured with endpoints and their HTTP methods, shared
+//! application data, router-level and endpoint-level middleware, request /
+//! response / error hooks, and OpenAPI metadata. Router clones initially
+//! share their configuration; builder methods use copy-on-write so a change
+//! to one clone does not mutate another clone.
 //!
 //! # Adapters
 //!
@@ -160,6 +179,7 @@ pub use utoipa::{
         path::{Parameter as OpenApiParameter, ParameterIn},
         security::{SecurityRequirement, SecurityScheme},
     },
+    path,
 };
 
 // ---------- Middleware
@@ -170,7 +190,12 @@ pub mod middleware;
 /// The continuation passed to middleware functions.
 pub use middleware::Next;
 
-// ----- HTTP
+// ---------- HTTP
 
 /// Common HTTP types used throughout Uniroute.
-pub use http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, Version, header};
+pub use http::{HeaderMap, Method, StatusCode, Uri, Version};
+
+// ---------- Header
+
+/// Header traits and types.
+pub mod header;

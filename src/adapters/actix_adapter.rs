@@ -9,8 +9,10 @@
 //! # Request body handling
 //!
 //! Actix's incoming payload is not `Send`. The adapter therefore reads the
-//! payload into an owned buffer before constructing Uniroute's `Send`-
-//! compatible [`Payload`].
+//! entire payload into an owned buffer before constructing Uniroute's `Send`-
+//! compatible [`Payload`]. This means the body is buffered in memory before
+//! Uniroute middleware and extractors run; apply request-size limits at the
+//! Actix/server boundary when accepting potentially large bodies.
 //!
 //! # Application data
 //!
@@ -151,7 +153,13 @@ fn into_actix_response(response: HttpResponse<BoxBody>) -> actix_web::Result<Act
 /// router through [`web::Data`].
 ///
 /// If Uniroute does not match the request, the handler returns an Actix
-/// `404 Not Found` response.
+/// `404 Not Found` response. A matched path with an unsupported method is
+/// returned as `405 Method Not Allowed` by the Uniroute router.
+///
+/// Actix's native routes are evaluated before its default service, so this
+/// adapter normally receives only requests not handled by a native route.
+/// The request body is fully buffered before dispatch because Actix's
+/// payload type is not `Send`.
 ///
 /// # Example
 ///

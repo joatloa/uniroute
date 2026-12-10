@@ -51,7 +51,7 @@ pub enum RouteError {
 
     /// An endpoint contains the same HTTP method more than once.
     ///
-    /// This is distinct from [`RouteError::DuplicateMethod`], which indicates
+    /// This is distinct from [`Self::DuplicateMethod`], which indicates
     /// that a method was already registered for the same path by another
     /// endpoint.
     #[error("duplicate method {method} in endpoint for path {path}")]

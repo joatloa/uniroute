@@ -1,61 +1,75 @@
 # Uniroute
 
-**A lightweight, backend-independent HTTP routing and handler framework for Rust.**
+**A backend-independent HTTP routing and handler layer for Rust.**
 
-Uniroute provides a common foundation for defining HTTP routes, handlers, extractors, middleware, and application state without tying application logic to a particular HTTP server.
+Uniroute lets library authors and application teams define HTTP routes, handlers, extractors, middleware, application data, and OpenAPI metadata without making that HTTP API depend on one server framework. An adapter connects the Uniroute router to an existing Actix Web, Axum, or Rocket application.
 
-It separates request handling from the underlying server, allowing you to build your application around a consistent API and integrate it with a supported server through an adapter.
+The distinction is deliberate: **Uniroute owns the route and handler pipeline; the host framework owns the server lifecycle.** You can keep a reusable HTTP API in a library and let an application choose how it accepts connections, or combine Uniroute routes with native routes from the host framework.
 
-## Table of Contents
+Uniroute is not intended to replace a complete web server or to hide the framework that starts your application. It is most useful when you want the same routing and handler layer to work across more than one HTTP backend, or when you are publishing a library that should not require downstream users to adopt a specific server framework.
 
+## Contents
+
+- [Why Uniroute?](#why-uniroute)
 - [Features](#features)
 - [Installation](#installation)
-- [Quick Start](#quick-start)
-- [Routing](#routing)
-- [Handlers](#handlers)
+- [Quick start](#quick-start)
+- [Routing and handlers](#routing-and-handlers)
+  - [Handler return values](#handler-return-values)
 - [Extractors](#extractors)
-  - [JSON](#json)
-  - [Path Parameters](#path-parameters)
-  - [Query Parameters](#query-parameters)
-- [Application Data](#application-data)
+  - [A realistic endpoint](#a-realistic-endpoint)
+  - [Handling extraction failures](#handling-extraction-failures)
+- [Application data](#application-data)
 - [Middleware](#middleware)
-- [Request and Response Hooks](#request-and-response-hooks)
+- [Request and response hooks](#request-and-response-hooks)
 - [OpenAPI](#openapi)
-  - [Manual OpenAPI Metadata](#manual-openapi-metadata)
-  - [Utoipa Integration](#utoipa-integration)
-  - [OpenAPI Configuration](#openapi-configuration)
-- [Adapters](#adapters)
+  - [Manual metadata](#manual-metadata)
+  - [Utoipa path operations](#utoipa-path-operations)
+  - [Document and reference routes](#document-and-reference-routes)
+- [Server adapters](#server-adapters)
   - [Actix Web](#actix-web)
   - [Axum](#axum)
   - [Rocket](#rocket)
-  - [Adapter Architecture](#adapter-architecture)
+  - [Combining adapters](#combining-adapters)
 - [Examples](#examples)
 - [Performance](#performance)
+  - [Adapter overhead](#adapter-overhead)
+  - [JSON request overhead](#json-request-overhead)
+  - [Concurrent throughput](#concurrent-throughput)
 - [License](#license)
+
+## Why Uniroute?
+
+A library that exposes an HTTP API often has to choose between depending directly on a web framework or implementing routing and request handling itself. Both choices can make the library harder to reuse:
+
+- A framework-specific handler type couples the library's public API to that framework.
+- Duplicating route definitions for several frameworks creates multiple versions of the same API.
+- Requiring downstream applications to use one server framework can be an unnecessary integration constraint.
+
+Uniroute provides a common request/response model and routing pipeline. The library can define its endpoints once, while the host application chooses the adapter and server framework.
+
+Choose a framework directly when you want its full ecosystem and do not need a separate backend-independent routing layer. Choose Uniroute when separating the HTTP API definition from the server integration is valuable.
 
 ## Features
 
-- **Backend-independent routing** — define routes and handlers independently of the HTTP server.
-- **HTTP primitives** — built on the [`http`](https://crates.io/crates/http) ecosystem.
-- **Flexible handlers** — asynchronous handlers with support for multiple extracted arguments.
-- **Extractors** — deserialize JSON bodies, path parameters, and query parameters, and access headers, extensions, and application data.
-- **Middleware** — compose router-level and endpoint-level middleware.
-- **Request and response hooks** — run logic around request dispatch and response handling.
-- **Shared application data** — store application state in an `Arc`-backed container accessible across requests and router clones.
-- **Centralized error handling** — configure a handler for errors returned by the request pipeline.
-- **OpenAPI generation** — generate OpenAPI documents from endpoint metadata and Utoipa definitions.
-- **API reference** — serve an interactive API reference using Scalar.
-- **Multiple server adapters** — integrate with Actix Web, Axum, and Rocket.
+- **Backend-independent routing:** register paths, methods, handlers, and endpoint middleware without framework-specific handler types.
+- **Typed extraction:** read JSON bodies, path and query parameters, headers, request extensions, and router application data.
+- **Composable middleware:** wrap the complete router or an individual endpoint.
+- **Request lifecycle hooks:** intercept a request, transform a successful handler response, and centralize pipeline errors.
+- **Response conversion:** return strings, bytes, `HttpResponse`, `http::Response`, `Option`, or `Result` values from handlers.
+- **Shared state:** register `Send + Sync + 'static` application values and access them through `Data<T>`.
+- **OpenAPI:** combine manual endpoint metadata, Utoipa path operations, and an imported Utoipa document.
+- **Adapters:** integrate with Actix Web 4, Axum 0.8, or Rocket 0.5.
 
 ## Installation
 
-Add Uniroute to your `Cargo.toml` and enable the adapter feature for your HTTP server.
+Uniroute uses Rust 2024 edition and requires Rust 1.85 or newer. The adapter features are optional; the default feature set is empty.
 
-For example, with Actix Web:
+Add the crate and enable the adapter used by your server. For example, an Actix application:
 
 ```toml
 [dependencies]
-uniroute = { version = "0.2.4", features = ["actix"] }
+uniroute = { version = "0.2.5", features = ["actix"] }
 actix-web = "4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -65,7 +79,7 @@ For Axum:
 
 ```toml
 [dependencies]
-uniroute = { version = "0.2.4", features = ["axum"] }
+uniroute = { version = "0.2.5", features = ["axum"] }
 axum = "0.8"
 tokio = { version = "1", features = ["full"] }
 serde = { version = "1", features = ["derive"] }
@@ -76,55 +90,56 @@ For Rocket:
 
 ```toml
 [dependencies]
-uniroute = { version = "0.2.4", features = ["rocket"] }
+uniroute = { version = "0.2.5", features = ["rocket"] }
 rocket = "0.5"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ```
 
-You can enable multiple adapters by combining features:
+You can enable more than one adapter by combining feature names:
 
 ```toml
-uniroute = {
-    version = "0.2.4",
-    features = ["actix", "axum", "rocket"]
-}
+uniroute = { version = "0.2.5", features = ["actix", "axum", "rocket"] }
 ```
 
-If you only need the backend-independent components, omit the adapter features:
+If you only need to build a router or use Uniroute's request, extractor, and response types from another integration, omit the adapter features:
 
 ```toml
-[dependencies]
-uniroute = "0.2.4"
+uniroute = "0.2.5"
 ```
 
-## Quick Start
+Enabling an Uniroute adapter feature makes that adapter available inside Uniroute. Add the corresponding framework crate as a direct dependency when your application also imports its APIs (for example, `actix_web::App` or `axum::Router`).
 
-The following example creates a small HTTP server using Uniroute and Actix Web.
+## Quick start
+
+The following example defines a framework-independent health endpoint and serves it through Actix Web. The route and handler are ordinary Uniroute code; only the last part is Actix-specific.
 
 ```rust
 use actix_web::{web, App, HttpServer};
-use uniroute::{
-    adapters::actix_adapter,
-    Endpoint,
-    Method,
-    Router,
-};
+use uniroute::{adapters::actix_adapter, Endpoint, HttpResponse, Method, Router};
+
+fn build_api() -> Router {
+    Router::new()
+        .endpoint(
+            Endpoint::path("/health")
+                .method(Method::GET)
+                .handler(|| async {
+                    HttpResponse::Ok().json(&serde_json::json!({
+                        "status": "ok"
+                    }))
+                }),
+        )
+        .expect("valid route configuration")
+}
 
 #[actix_web::main]
 async fn main() -> std::io::Result<()> {
-    let router = Router::new()
-        .endpoint(
-            Endpoint::path("/")
-                .method(Method::GET)
-                .handler(|| async { "Hello from Uniroute!" }),
-        )
-        .unwrap();
+    let router = web::Data::new(build_api());
 
     HttpServer::new(move || {
         App::new()
-            .app_data(web::Data::new(router.clone()))
-            .default_service(web::route().to(actix_adapter::handler))
+            .app_data(router.clone())
+            .default_service(web::to(actix_adapter::handler))
     })
     .bind(("127.0.0.1", 8080))?
     .run()
@@ -132,441 +147,650 @@ async fn main() -> std::io::Result<()> {
 }
 ```
 
-Run the application:
+Run the application and request `GET http://127.0.0.1:8080/health`. Actix accepts the connection and forwards unmatched requests to the adapter; Uniroute performs the route matching and invokes the endpoint handler.
 
-```bash
-cargo run
+`Router::new()` also enables the built-in OpenAPI routes by default. See [OpenAPI](#openapi) to configure or disable them.
+
+## Routing and handlers
+
+An [`Endpoint`](https://docs.rs/uniroute/latest/uniroute/struct.Endpoint.html) defines a route path, its handler, and optional method restrictions, endpoint middleware, and OpenAPI metadata. Register endpoints on a [`Router`](https://docs.rs/uniroute/latest/uniroute/struct.Router.html):
+
+```rust
+use uniroute::{Endpoint, HttpResponse, Method, Router};
+
+async fn health() -> HttpResponse {
+    HttpResponse::Ok().body("healthy")
+}
+
+async fn list_users() -> HttpResponse {
+    HttpResponse::Ok().json(&serde_json::json!([
+        { "id": 1, "name": "Ada" },
+        { "id": 2, "name": "Grace" }
+    ]))
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let router = Router::new()
+        .endpoint(
+            Endpoint::path("/health")
+                .method(Method::GET)
+                .handler(health),
+        )?
+        .endpoint(
+            Endpoint::path("/users")
+                .method(Method::GET)
+                .handler(list_users),
+        )?;
+
+    // ...
+}
 ```
 
-The endpoint is available at:
+An endpoint must have at least one HTTP method. Calling `Endpoint::method` or `Endpoint::methods` sets the allowed methods; each call replaces the previous method list. The router returns a [`RouteError`](https://docs.rs/uniroute/latest/uniroute/enum.RouteError.html) for an empty method list, duplicate methods, a conflicting path/method registration, invalid path patterns, or mismatched Utoipa metadata.
 
-```text
-GET http://127.0.0.1:8080/
-```
-
-Uniroute owns the routing and handler logic, while Actix Web provides the HTTP server.
-
-## Routing
-
-Routes are defined using `Endpoint` and registered with a `Router`.
+Different methods can use separate endpoints with the same path:
 
 ```rust
 use uniroute::{Endpoint, Method, Router};
 
-let router = Router::new()
-    .endpoints(vec![
-        Endpoint::path("/health")
-            .method(Method::GET)
-            .handler(health),
+fn main() -> Result<(), Box<dyn std::error::Error>> {
 
-        Endpoint::path("/users")
-            .methods([Method::GET, Method::POST])
-            .handler(users),
-    ])
-    .expect("Failed to register endpoints");
+    let router = Router::new()
+        .endpoint(
+            Endpoint::path("/users")
+                .method(Method::GET)
+                .handler(|| async { "List users" }),
+        )?
+        .endpoint(
+            Endpoint::path("/users")
+                .method(Method::POST)
+                .handler(|| async { "Create user" }),
+        )?;
+
+    // ...
+}
 ```
 
-An endpoint can define:
+Uniroute uses route templates such as `/users/{id}`. The captured value is available through `Path<T>` or the request's `param`/`match_info` accessors.
 
-- A path.
-- One or more HTTP methods.
-- An asynchronous handler.
-- Endpoint-level middleware.
-- Optional OpenAPI metadata.
+### Handler return values
 
-The router validates endpoint registration and reports errors such as duplicate method registrations.
-
-## Handlers
-
-Handlers are asynchronous functions that receive their arguments through Uniroute's extractor system.
-
-Handlers can return any type implementing `ToResponse`. This includes strings, byte buffers, `HttpResponse`, `HttpResponseBuilder`, `Option<T>`, and `Result<T, E>`, as well as custom response types.
+Handlers are asynchronous functions. Their arguments are extracted before the function is called, and the return value must implement [`ToResponse`](https://docs.rs/uniroute/latest/uniroute/trait.ToResponse.html). You can return a response explicitly or use a built-in conversion:
 
 ```rust
-use uniroute::{extract::Data, HttpResponse};
+use uniroute::{HttpResponse, ToResponse};
 
-async fn get_application_name(
-    name: Data<String>,
-) -> HttpResponse {
-    HttpResponse::Ok()
-        .json(&serde_json::json!({
-            "name": name.as_str()
-        }))
+async fn text_status() -> &'static str {
+    "The service is ready"
 }
 
-async fn hello() -> &'static str {
-    "Hello, world!"
+async fn maybe_name() -> Option<String> {
+    Some("Ada".to_owned())
 }
 
-async fn get_user() -> Option<String> {
-    Some("Alice".to_string())
+async fn create_response() -> HttpResponse {
+    HttpResponse::Created()
+        .content_type("text/plain; charset=utf-8")
+        .body("User created")
 }
 
-async fn create_user() -> Result<HttpResponse, HttpResponse> {
-    Ok(HttpResponse::Created().body("User created"))
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // A Result handler can return either response value:
+    let success = Ok::<_, HttpResponse>(HttpResponse::Created().body("Created"));
+    let failure = Err::<HttpResponse, _>(HttpResponse::BadRequest().body("Invalid input"));
+    let _ = (success.to_response(), failure.to_response());
+
+    Ok(())
 }
 ```
 
-Handlers can use multiple extractors, allowing request data and application state to be accessed directly through function arguments.
+`Option<T>` has special response behavior: `Some(value)` uses `value`'s response conversion and `None` becomes an empty `404 Not Found`. `Result<T, E>` does **not** automatically map `Err` to a `4xx` or `5xx` status. Both `Ok` and `Err` are converted using their own `ToResponse` implementations, so choose an error type that produces the status and body you intend.
 
 ## Extractors
 
-Uniroute provides extractors for common request data.
+Declare extractors as handler arguments. Uniroute runs them before invoking the handler. Built-in extractors include:
 
-| Extractor | Description |
-|---|---|
-| `Json<T>` | Deserializes a JSON request body. |
-| `Path<T>` | Deserializes path parameters. |
-| `Query<T>` | Deserializes query parameters. |
-| `Headers` | Provides access to request headers. |
-| `Extension<T>` | Extracts a typed request extension. |
-| `Data<T>` | Extracts shared application data. |
-| `Method` | Extracts the HTTP method. |
-| `Uri` | Extracts the request URI. |
-| `HttpRequest` | Provides access to the request. |
-| `()` | Represents an empty extraction. |
+| Extractor | Reads | Body-consuming? |
+|---|---|---:|
+| `Json<T>` | JSON request body | Yes |
+| `Path<T>` | Parameters from the matched route | No |
+| `Query<T>` | URL query string | No |
+| `Headers` | Cloned request header map | No |
+| `Extension<T>` | A cloned typed request extension | No |
+| `Data<T>` | Shared router application data | No |
+| `HttpRequest` | Shared request handle | No |
+| `Method` / `Uri` | Request method or URI | No |
 
-### JSON
+`Json<T>`, `Path<T>`, and `Query<T>` require `T: DeserializeOwned`. `Extension<T>` requires `T: Clone`. `Data<T>` requires `T: Send + Sync + 'static` and the matching type must have been registered with `Router::app_data`.
+
+### A realistic endpoint
 
 ```rust
 use serde::Deserialize;
-use uniroute::{extract::Json, HttpResponse};
+use uniroute::{Endpoint, HttpResponse, Method, Router, extract::{Json, Path, Query}};
+
+#[derive(Deserialize)]
+struct UserPath {
+    id: u64,
+}
+
+#[derive(Deserialize)]
+struct Pagination {
+    image: Option<String>,
+    role: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct UpdateUser {
+    display_name: String,
+}
+
+async fn update_user(
+    Path(path): Path<UserPath>,
+    Query(pagination): Query<Pagination>,
+    Json(input): Json<UpdateUser>,
+) -> HttpResponse {
+
+    // Update the user...
+   
+    HttpResponse::Ok().json(&serde_json::json!({
+        "id": path.id,
+        "newDisplayName": input.display_name,
+        "newPage": pagination.image,
+        "newRole": pagination.role,
+    }))
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let router = Router::new()
+        .endpoint(
+            Endpoint::path("/users/{id}")
+                .method(Method::PATCH)
+                .handler(update_user),
+        )?;
+
+    // ...
+}
+```
+
+For `PATCH /users/42?image=image_link&role=admin`, `Path<UserPath>` deserializes the captured `id`, `Query<Pagination>` reads the query string, and `Json<UpdateUser>` consumes and deserializes the body. **Use at most one body-consuming extractor in a handler.** Extractors in a tuple share the same mutable payload; once `Json<T>` takes the body, a later body extractor receives the replacement empty payload.
+
+### Handling extraction failures
+
+An extractor failure normally propagates through request handling as `UnirouteError::Extractor`. Wrap an extractor in `Result` when the handler needs to inspect the failure, or in `Option` when treating a failure as an absent value is appropriate:
+
+```rust
+use serde::Deserialize;
+use uniroute::{Endpoint, HttpResponse, Method, UnirouteError, Router, extract::{Json, Path}};
+
+#[derive(Deserialize)]
+struct UserPath { id: u64 }
+
+#[derive(Deserialize)]
+struct SearchBody { term: String }
+
+async fn search(
+    path: Result<Path<UserPath>, UnirouteError>,
+    body: Option<Json<SearchBody>>,
+) -> HttpResponse {
+    let Ok(path) = path else {
+        return HttpResponse::BadRequest().body("Invalid user id");
+    };
+
+    let Some(body) = body else {
+        return HttpResponse::BadRequest().body("A valid JSON search body is required");
+    };
+
+    HttpResponse::Ok().json(&serde_json::json!({
+        "user_id": path.id,
+        "term": body.term,
+    }))
+}
+    
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let router = Router::new().endpoint(
+        Endpoint::path("/users/{id}/search")
+            .method(Method::POST)
+            .handler(search),
+    )?;
+
+    // ...
+}
+```
+
+The `Option` wrapper discards the original extraction error. The `Result` wrapper preserves it as the `Err` value; its inner error must be convertible into the chosen error type. Since a failed `Json<T>` has already taken the request payload, wrapping it in `Option` does not make the body available to another extractor.
+
+Implement [`Extract`](https://docs.rs/uniroute/latest/uniroute/extract/trait.Extract.html) to provide an application-specific handler argument. Uniroute supports tuples of up to twelve extractors.
+
+## Application data
+
+Use `Router::app_data` for configuration, connection pools, services, and other values shared across requests. Values must be `Send + Sync + 'static` and are stored behind shared ownership. `Data<T>` gives a handler an `Arc<T>`-backed wrapper; cloning it clones the `Arc`, not the underlying value.
+
+```rust
+use uniroute::{Endpoint, Method, Router, extract::Data};
+
+struct AppConfig {
+    service_name: String,
+}
+
+async fn service_info(config: Data<AppConfig>) -> String {
+    format!("{} is running", config.service_name)
+}
+
+let config = AppConfig {
+    service_name: "accounts-api".to_owned(),
+};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let router = Router::new()
+        .app_data(config)
+        .endpoint(
+            Endpoint::path("/info")
+                .method(Method::GET)
+                .handler(service_info),
+        )?;
+
+    // ...
+}
+```
+
+Registering another value of the same concrete type replaces the previous value. Router clones initially share configuration and application data. Builder calls use copy-on-write, so adding data or routes to one clone does not mutate another clone's configuration.
+
+## Middleware
+
+Middleware wraps a request and receives three owned values: `HttpRequest`, `Payload`, and `Next`. Call `next.call(request, payload).await` to continue. You can inspect or modify request extensions before continuing and inspect or modify the response afterward. Returning a response without calling `Next` short-circuits the inner pipeline.
+
+```rust
+use uniroute::{
+    HttpRequest, HttpResponse, Next, Payload, Router, UnirouteError,
+    header::AUTHORIZATION,
+};
+
+async fn require_api_key(
+    request: HttpRequest,
+    payload: Payload,
+    next: Next,
+) -> Result<HttpResponse, UnirouteError> {
+    let authorized = request
+        .headers()
+        .get(AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        == Some("Bearer development-key");
+
+    if !authorized {
+        return Ok(HttpResponse::Unauthorized().body("Missing or invalid API key"));
+    }
+
+    next.call(request, payload).await
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let router = Router::new().middleware(require_api_key);
+
+    // ...
+}
+```
+
+Register middleware on `Router` to wrap the whole dispatch pipeline, including generated `404` and `405` responses. Register it on `Endpoint` to run only after that endpoint has matched. Middleware runs in registration order on the request path and in reverse order as the response returns.
+
+## Request and response hooks
+
+Hooks provide lifecycle points that are different from middleware:
+
+- `on_request` runs after router middleware and before built-in OpenAPI route resolution and normal route matching. It can replace the request/payload or return an early response.
+- `on_response` runs after a route handler successfully returns a response and before endpoint middleware unwinds. It does not run for `404`, `405`, built-in OpenAPI responses, an early `on_request` response, or a pipeline error.
+- `on_error` converts errors propagated by router or endpoint middleware, extractors, or OpenAPI document generation into a response. The `on_request` and `on_response` hooks return outcomes directly, and a handler's `Result` is converted through `ToResponse`; neither is itself sent to `on_error` as a pipeline error. The error handler returns a response directly, so it cannot recursively handle its own failure.
+
+```rust
+use serde_json::json;
+use uniroute::{
+    HttpResponse, OnRequest, Router,
+    header::{HeaderName, HeaderValue},
+};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let router = Router::new()
+        .on_request(|request, payload| async move {
+            if request.path() == "/maintenance" {
+                OnRequest::response(HttpResponse::ServiceUnavailable().body("Maintenance"))
+            } else {
+                OnRequest::Request { request, payload }
+            }
+        })
+        .on_response(|mut response, _request| async move {
+            response.headers_mut().insert(
+                HeaderName::from_static("x-api-layer"),
+                HeaderValue::from_static("uniroute"),
+            );
+            response
+        })
+        .on_error(|error, request| async move {
+            HttpResponse::InternalServerError().json(&json!({
+                "error": error.to_string(),
+                "path": request.path(),
+            }))
+        });
+
+    // ...
+}
+```
+
+Registering another hook of the same kind replaces the previous hook. Router-level middleware still wraps hook-produced responses.
+
+## OpenAPI
+
+Uniroute can generate an OpenAPI document from three sources:
+
+1. Metadata attached directly to an `Endpoint` with `open_api`.
+2. Operations and schemas generated by Utoipa's `#[utoipa::path]` macro and attached with `utoipa_path`.
+3. A complete Utoipa document imported with `Router::openapi_document`.
+
+These sources are merged when `Router::openapi` generates the document. Duplicate path/method operations, operation IDs, conflicting components, duplicate parameters or response statuses, and undocumented route path parameters are reported as `OpenApiError`.
+
+### Manual metadata
+
+Use manual metadata when you want Uniroute to describe the operation without adding a procedural-macro annotation to a handler. The handler below still uses the normal `Json` extractor and returns a JSON response; the metadata documents that behavior but does not enforce it at runtime:
+
+```rust
+use serde::Deserialize;
+use uniroute::{
+    Content, Endpoint, HttpResponse, Method, OpenApiConfig, OpenApiMetadata,
+    RequestBody, Response as ApiResponse, Router, StatusCode,
+    extract::Json,
+};
 
 #[derive(Deserialize)]
 struct CreateUser {
     name: String,
 }
 
-async fn create_user(
-    Json(user): Json<CreateUser>,
-) -> HttpResponse {
-    HttpResponse::Ok()
-        .json(&serde_json::json!({
-            "created": user.name
-        }))
-        .unwrap()
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let metadata = OpenApiMetadata {
+        operation_id: Some("createUser".into()),
+        summary: Some("Create a user".into()),
+        description: Some("Creates a user record from the submitted JSON body.".into()),
+        tags: vec!["Users".into()],
+        request_body: Some(RequestBody {
+            description: Some("User details to create".into()),
+            required: true,
+            content: vec![Content {
+                content_type: "application/json".into(),
+                schema: None,
+            }],
+        }),
+        responses: vec![ApiResponse {
+            status: StatusCode::CREATED,
+            description: "The user was created".into(),
+            content: vec![Content {
+                content_type: "application/json".into(),
+                schema: None,
+            }],
+        }],
+        ..OpenApiMetadata::default()
+    };
+
+    let router = Router::new()
+        .openapi_config(OpenApiConfig::new("Accounts API", "1.0.0"))
+        .endpoint(
+            Endpoint::path("/users")
+                .method(Method::POST)
+                .handler(|Json(input): Json<CreateUser>| async move {
+                    HttpResponse::Created().json(&serde_json::json!({
+                        "id": 1,
+                        "name": input.name,
+                    }))
+                })
+                .open_api(metadata),
+        )?;
+
+    let document = router.openapi("Accounts API", "1.0.0")?;
+
+    // ...
 }
 ```
 
-### Path Parameters
+For a path such as `/users/{id}`, include a documented `Parameter` with `ParameterIn::Path` and the same parameter name. Uniroute validates that each route template parameter is represented in the OpenAPI operation. `Content::schema` is optional; when you need reusable or fully described schemas, use Utoipa types or macro integration.
+
+### Utoipa path operations
+
+The `utoipa_path::<Marker>()` method associates a macro-generated operation and its schema references with an endpoint. The macro must use `impl_for = Marker`; the generated path must match `Endpoint::path`. The generated methods become the endpoint's allowed methods, so do not override them with a different `method`/`methods` list afterward.
 
 ```rust
 use serde::Deserialize;
-use uniroute::extract::Path;
+use uniroute::{Endpoint, HttpResponse,ToSchema, Router, extract::Json};
 
-#[derive(Deserialize)]
-struct UserPath {
-    id: u32,
+struct CreateUserOperation;
+
+#[derive(Deserialize, ToSchema)]
+struct CreateUser {
+    name: String,
 }
 
-async fn get_user(
-    Path(params): Path<UserPath>,
-) {
-    println!("User ID: {}", params.id);
-}
-```
-
-### Query Parameters
-
-```rust
-use serde::Deserialize;
-use uniroute::extract::Query;
-
-#[derive(Deserialize)]
-struct Pagination {
-    page: Option<u32>,
-    limit: Option<u32>,
+#[derive(ToSchema)]
+struct User {
+    id: u64,
+    name: String,
 }
 
-async fn list_users(
-    Query(params): Query<Pagination>,
-) {
-    println!("Page: {:?}", params.page);
-    println!("Limit: {:?}", params.limit);
-}
-```
-
-## Application Data
-
-Uniroute supports shared application data registered directly on the router.
-
-Application data is stored in an `Arc`-backed container, allowing values to be shared across requests and router clones without cloning the underlying data.
-
-Register application data with `app_data`:
-
-```rust
-let router = Router::new()
-    .app_data("Application configuration".to_string());
-```
-
-Extract it using `Data<T>`:
-
-```rust
-use uniroute::extract::Data;
-
-async fn handler(
-    config: Data<String>,
-) {
-    println!("{config}");
-}
-```
-
-`Data<T>` provides access to the stored value through dereferencing and shares ownership through an `Arc<T>`.
-
-The registered type must implement `Send + Sync + 'static`.
-
-Router clones share the same application data as long as they refer to the same underlying router configuration.
-
-## Middleware
-
-Middleware can be registered globally on the router or on individual endpoints.
-
-Router-level middleware:
-
-```rust
-let router = Router::new()
-    .middleware(logger)
-    .middleware(response_header);
-```
-
-Endpoint-level middleware:
-
-```rust
-let endpoint = Endpoint::path("/private")
-    .method(Method::GET)
-    .middleware(authentication)
-    .handler(private_handler);
-```
-
-Middleware receives the request, payload, and a `Next` continuation. It can inspect or modify the request, call the next middleware or handler, and inspect or modify the resulting response.
-
-Middleware executes in registration order, with the first registered middleware wrapping the subsequent middleware.
-
-## Request and Response Hooks
-
-Uniroute provides hooks for running logic around request processing.
-
-- `on_request` runs before route dispatch and can inspect the incoming request or short-circuit processing with a response.
-- `on_response` runs after successful handler execution and can inspect or modify the response.
-- `on_error` handles errors returned by the request pipeline and produces a response.
-
-These hooks can be configured on the router.
-
-## OpenAPI
-
-Uniroute supports generating OpenAPI documents from registered endpoint metadata and Utoipa definitions.
-
-### Manual OpenAPI Metadata
-
-Endpoints can be configured with OpenAPI metadata using `open_api`.
-
-This allows you to describe operations, parameters, request bodies, and responses without relying on procedural macros.
-
-### Utoipa Integration
-
-Uniroute re-exports Utoipa and supports integrating operations defined with Utoipa's `#[utoipa::path]` macro.
-
-A marker type can associate a generated operation with an endpoint:
-
-```rust
-pub struct GetUserPath;
-
-#[utoipa::path(
-    get,
-    path = "/users/{id}",
-    impl_for = GetUserPath,
+#[uniroute::path(
+    post,
+    path = "/users",
+    request_body = CreateUser,
     responses(
-        (status = 200, description = "User found")
-    )
+        (status = 201, description = "User created", body = User)
+    ),
+    impl_for = CreateUserOperation
 )]
-async fn get_user() {
-    // Handler implementation
+async fn create_user(Json(input): Json<CreateUser>) -> HttpResponse {
+    HttpResponse::Created().json(&serde_json::json!({
+        "id": 1,
+        "name": input.name,
+    }))
+}
+    
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let router = Router::new().endpoint(
+        Endpoint::path("/users")
+            .handler(create_user)
+            .utoipa_path::<CreateUserOperation>(),
+    )?;
+
+   // ...
 }
 ```
 
-Register the operation with its endpoint:
+### Document and reference routes
 
-```rust
-Endpoint::path("/users/{id}")
-    .method(Method::GET)
-    .handler(get_user)
-    .utoipa_path::<GetUserPath>()
-```
+`Router::new()` starts with the built-in routes enabled:
 
-Utoipa can also generate a complete OpenAPI document containing schemas, tags, security definitions, and other document-level metadata.
+| Route | Purpose |
+|---|---|
+| `GET /api/openapi.json` | Generated OpenAPI JSON document |
+| `GET /api/reference` | Scalar page that loads the JSON document |
 
-That document can be supplied to the router and combined with registered endpoint operations.
-
-### OpenAPI Configuration
-
-Configure the document and its built-in routes:
+Customize the paths and the metadata used by the built-in documentation routes with `OpenApiConfig`. The configuration title and API version are used when those routes generate the document. When calling `Router::openapi` directly, its `title` and `version` arguments initialize a new document; an imported document retains its own `info` section:
 
 ```rust
 use uniroute::{OpenApiConfig, Router};
 
-let router = Router::new()
-    .openapi_config(
-        OpenApiConfig::new("My API", "1.0.0")
-            .reference_path("/api/reference")
-            .json_path("/api/openapi.json"),
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let router = Router::new().openapi_config(
+        OpenApiConfig::new("Accounts API", "1.0.0")
+            .reference_path("/docs")
+            .json_path("/docs/openapi.json"),
     );
+
+    // ...
+}
 ```
 
-By default, Uniroute provides:
+## Server adapters
 
-| Route | Description |
-|---|---|
-| `GET /api/openapi.json` | Generated OpenAPI document. |
-| `GET /api/reference` | Scalar API reference. |
+An adapter translates the host framework's request and response types to and from Uniroute's common types. It does not start a separate Uniroute worker pool. The framework remains responsible for listening, server configuration, and its own runtime.
 
-The reference route uses the generated JSON document.
-
-You can disable the built-in routes with the available configuration methods:
-
-```rust
-OpenApiConfig::new("My API", "1.0.0")
-    .without_reference()
-    .without_json();
-```
-
-You can also disable OpenAPI routes entirely with `disabled()`.
-
-## Adapters
-
-Uniroute is independent of the HTTP server used to accept connections. Adapters translate framework-specific requests and responses into Uniroute's backend-independent request and response types.
-
-The following adapters are available:
-
-| Adapter | Cargo feature | Framework |
-|---|---|---|
-| Actix Web | `actix` | Actix Web 4 |
-| Axum | `axum` | Axum 0.8 |
-| Rocket | `rocket` | Rocket 0.5 |
+| Adapter | Feature | Integration point | Request-body behavior |
+|---|---|---|---|
+| Actix Web 4 | `actix` | `App::default_service` | Buffers the incoming Actix payload before dispatch because it is not `Send` |
+| Axum 0.8 | `axum` | `Router::fallback` plus `axum_adapter::serve` | Passes the Axum body stream through to Uniroute |
+| Rocket 0.5 | `rocket` | Low-priority catch-all routes via `rocket_adapter::serve` | Reads the request body up to Rocket's `limits.bytes` setting |
 
 ### Actix Web
 
-The Actix Web adapter uses Actix's default service to forward requests to Uniroute.
+Store the Uniroute router in `web::Data` and register the adapter as the default service. Native Actix routes are matched first; requests reaching the default service are passed to Uniroute.
 
 ```rust
 use actix_web::{web, App, HttpServer};
-use uniroute::adapters::actix_adapter;
+use uniroute::{adapters::actix_adapter, Endpoint, Method, Router};
 
-HttpServer::new(move || {
-    App::new()
-        .app_data(web::Data::new(router.clone()))
-        .default_service(web::route().to(actix_adapter::handler))
-})
+#[actix_web::main]
+async fn main() -> std::io::Result<()> {
+    let api = Router::new()
+        .endpoint(
+            Endpoint::path("/api/health")
+                .method(Method::GET)
+                .handler(|| async { "ok" }),
+        )
+        .expect("valid API routes");
+
+    HttpServer::new(move || {
+        App::new()
+            .app_data(web::Data::new(api.clone()))
+            .default_service(web::to(actix_adapter::handler))
+    })
+    .bind(("127.0.0.1", 8080))?
+    .run()
+    .await
+}
 ```
 
-The router is shared through `web::Data`. Actix manages its own worker threads and server lifecycle.
-
-Native Actix routes can be registered alongside the Uniroute default service. Requests matching native routes are handled by Actix, while other requests are forwarded to Uniroute.
+The adapter copies the peer address when Actix provides it. It buffers the complete incoming body before Uniroute sees it; large-body limits and buffering policy should therefore be considered at the Actix/server boundary.
 
 ### Axum
 
-The Axum adapter accepts an existing Axum application and a Uniroute router. Requests handled by native Axum routes remain in Axum; requests reaching the fallback are forwarded to Uniroute.
+Use the adapter handler as the Axum fallback and pass both the Axum application and Uniroute router to `serve`. Native Axum routes retain precedence over the fallback.
 
 ```rust
 use axum::{routing::get, Router as AxumRouter};
 use tokio::net::TcpListener;
-use uniroute::{adapters::axum_adapter, Router};
+use uniroute::{adapters::axum_adapter, Endpoint, Method, Router};
+
+async fn native_health() -> &'static str {
+    "served by Axum"
+}
 
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
-    let router = Router::new();
+    let api = Router::new()
+        .endpoint(
+            Endpoint::path("/api/users")
+                .method(Method::GET)
+                .handler(|| async { "served by Uniroute" }),
+        )
+        .expect("valid API routes");
 
     let app = AxumRouter::new()
-        .route("/health", get(|| async { "OK" }))
+        .route("/native/health", get(native_health))
         .fallback(axum_adapter::handler);
 
     let listener = TcpListener::bind("127.0.0.1:8080").await?;
-
-    axum_adapter::serve(listener, app, router).await
+    axum_adapter::serve(listener, app, api).await
 }
 ```
 
-Axum manages the server runtime and its worker threads. Uniroute processes requests through the same router API without requiring a separate Uniroute worker pool.
+The adapter adds the Uniroute router as an Axum `Extension`. The peer address is not currently populated in `HttpRequest` by this adapter, so `HttpRequest::peer_addr()` returns `None` for these requests.
 
 ### Rocket
 
-The Rocket adapter mounts Uniroute fallback routes alongside native Rocket routes.
+`rocket_adapter::serve` mounts low-priority catch-all routes and launches Rocket. Native Rocket routes keep precedence. The fallback currently registers `GET`, `POST`, `PUT`, `DELETE`, `PATCH`, `HEAD`, `OPTIONS`, `TRACE`, and `CONNECT` routes.
 
 ```rust
-use rocket::{Build, Rocket};
-use uniroute::{adapters::rocket_adapter, Router};
+#[rocket::get("/native/health")]
+fn native_health() -> &'static str {
+    "served by Rocket"
+}
 
 #[rocket::main]
 async fn main() -> Result<(), rocket::Error> {
-    let router = Router::new();
+    use uniroute::{adapters::rocket_adapter, Endpoint, Method, Router};
 
-    let rocket: Rocket<Build> = rocket::build();
+    let api = Router::new()
+        .endpoint(
+            Endpoint::path("/api/health")
+                .method(Method::GET)
+                .handler(|| async { "served by Uniroute" }),
+        )
+        .expect("valid API routes");
 
-    rocket_adapter::serve(rocket, router).await?;
-
+    let rocket = rocket::build().mount("/", rocket::routes![native_health]);
+    rocket_adapter::serve(rocket, api).await?;
     Ok(())
 }
 ```
 
-Rocket retains its normal asynchronous server lifecycle, while Uniroute processes requests through its standard routing pipeline.
+Rocket's request version is represented as HTTP/1.1 by this adapter. Request bodies are read using Rocket's configured `limits.bytes` limit. When converting responses, hop-by-hop headers, `Content-Length` (because the body is streamed), and header values that are not valid UTF-8 are omitted. The response body is streamed to Rocket through a Tokio duplex stream; a body-stream error stops copying and cannot be turned into a new HTTP status after streaming begins.
 
-Native Rocket routes take precedence over the Uniroute fallback routes.
+### Combining adapters
 
-Rocket request bodies are read using Rocket's configured `limits.bytes` setting.
-
-### Adapter Architecture
-
-All adapters provide the same Uniroute routing and handler behavior while adapting the HTTP server integration.
-
-Each adapter is responsible for translating incoming requests, forwarding them to `Router::handle`, and converting the resulting response back into the server framework's response type.
-
-The adapters account for differences in request-body handling:
-
-- **Actix Web** buffers incoming payloads before passing them to Uniroute because Actix's payload stream is not `Send`.
-- **Axum** can forward its request body stream directly.
-- **Rocket** reads the incoming request body before passing it to Uniroute.
-
-Response bodies are forwarded through the respective adapter, with streaming supported where the underlying framework allows it.
-
-The adapters do not introduce a separate Uniroute worker pool. Thread and runtime configuration remain the responsibility of the underlying HTTP server.
-
-Support for native framework routes alongside Uniroute routes exists for all adapters.
+You can compile more than one adapter feature into the same application or library. Use one router definition and choose the adapter in each host application. The adapters are integration points, not a way to run several HTTP servers from one `Router` automatically.
 
 ## Examples
 
-The repository includes runnable examples:
+The [`examples/`](examples/) directory contains runnable host-framework and OpenAPI examples:
 
-| Example | Description |
-|---|---|
-| [`examples/actix-web`](examples/actix-web) | Basic Actix Web integration. |
-| [`examples/axum`](examples/axum) | Basic Axum integration. |
-| [`examples/rocket`](examples/rocket) | Basic Rocket integration. |
-| [`examples/openapi-manual`](examples/openapi-manual) | OpenAPI documentation using manual endpoint metadata. |
-| [`examples/openapi-macros`](examples/openapi-macros) | OpenAPI documentation using Utoipa macros. |
-
-Agreed. Relative overhead is more meaningful and makes the comparison less dependent on the machine's raw performance.
-
-I'd present the benchmark results as percentages:
+- [`actix-web`](examples/actix-web): Actix default-service integration.
+- [`axum`](examples/axum): Axum fallback integration alongside native routes.
+- [`rocket`](examples/rocket): Rocket fallback integration alongside native routes.
+- [`openapi-manual`](examples/openapi-manual): manually defined operation metadata.
+- [`openapi-macros`](examples/openapi-macros): Utoipa-generated operation and schemas.
 
 ## Performance
 
-Uniroute introduces some additional overhead compared with using each framework's native routing directly. The following benchmarks compare native framework handlers against handlers routed through Uniroute.
+The following benchmarks compare native framework handlers against equivalent handlers running through Uniroute's adapters.
 
 ### Adapter overhead
 
+Measures the additional latency introduced by routing a request through Uniroute, without focusing on JSON request handling.
+
 | Framework | Native | Uniroute | Additional latency | Relative overhead |
 |---|---:|---:|---:|---:|
-| Actix Web | 219.28 µs | 291.61 µs | 72.33 µs | +33.0% |
-| Axum | 220.48 µs | 246.83 µs | 26.35 µs | +12.0% |
-| Rocket | 264.32 µs | 340.68 µs | 76.36 µs | +28.9% |
+| Actix Web | 223.47 µs | 295.82 µs | 72.35 µs | +32.4% |
+| Axum | 220.37 µs | 237.10 µs | 16.73 µs | +7.6% |
+| Rocket | 259.29 µs | 333.36 µs | 74.07 µs | +28.6% |
 
 ### JSON request overhead
 
+Measures request handling with JSON payloads, comparing each framework's native implementation against its Uniroute adapter.
+
 | Framework | Native | Uniroute | Additional latency | Relative overhead |
 |---|---:|---:|---:|---:|
-| Actix Web | 221.84 µs | 291.82 µs | 69.98 µs | +31.5% |
-| Axum | 225.61 µs | 244.17 µs | 18.56 µs | +8.2% |
-| Rocket | 267.64 µs | 345.47 µs | 77.83 µs | +29.1% |
+| Actix Web | 220.64 µs | 296.19 µs | 75.55 µs | +34.2% |
+| Axum | 219.97 µs | 241.41 µs | 21.44 µs | +9.7% |
+| Rocket | 264.11 µs | 343.56 µs | 79.45 µs | +30.1% |
+
+### Concurrent throughput
+
+The following benchmarks measure throughput across different request counts. Each value shows native framework throughput followed by Uniroute throughput, with the percentage indicating the relative throughput reduction compared to the native implementation.
+
+**Regular requests**
+
+| Framework | 1 request | 10 requests | 100 requests | 500 requests |
+|---|---:|---:|---:|---:|
+| Actix Web | 4.46 / 3.34 (−25.2%) | 19.15 / 15.29 (−20.1%) | 29.17 / 24.09 (−17.4%) | 28.68 / 21.63 (−24.6%) |
+| Axum | 4.35 / 4.14 (−4.8%) | 17.52 / 16.41 (−6.3%) | 28.05 / 27.02 (−3.7%) | 27.23 / 26.50 (−2.7%) |
+| Rocket | 3.73 / 2.84 (−24.0%) | 14.69 / 12.71 (−13.4%) | 24.69 / 22.01 (−10.8%) | 24.17 / 22.51 (−6.9%) |
+
+**JSON requests**
+
+| Framework | 1 request | 10 requests | 100 requests | 500 requests |
+|---|---:|---:|---:|---:|
+| Actix Web | 4.33 / 3.20 (−26.0%) | 17.91 / 14.75 (−17.6%) | 27.19 / 22.45 (−17.4%) | 27.04 / 21.85 (−19.2%) |
+| Axum | 4.42 / 4.14 (−6.2%) | 17.31 / 16.23 (−6.3%) | 26.97 / 26.46 (−1.9%) | 26.82 / 25.68 (−4.3%) |
+| Rocket | 3.65 / 2.83 (−22.5%) | 14.60 / 12.66 (−13.3%) | 24.40 / 22.64 (−7.2%) | 24.34 / 23.54 (−3.3%) |
+
+All throughput values are in thousands of requests per second (`k req/s`). Each cell represents **Native / Uniroute (relative reduction)**.
+
+Benchmark results are specific to the machine and environment used for testing and should not be treated as universal performance guarantees.
 
 ## License
 
-See the repository's license file for the applicable license.
+Uniroute is distributed under the MIT license.

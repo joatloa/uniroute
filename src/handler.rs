@@ -131,8 +131,9 @@ pub(crate) trait ErasedHandler: Send + Sync {
     /// The returned future borrows the handler, request, and mutable
     /// payload for the duration of request processing.
     ///
-    /// Extraction failures and handler execution failures are represented
-    /// by [`UnirouteError`].
+    /// Extraction failures are represented by [`UnirouteError`]. Handler
+    /// outputs are converted through [`ToResponse`]; a handler's `Result::Err`
+    /// is therefore a response value rather than a pipeline error.
     fn call<'a>(&'a self, req: &'a HttpRequest, payload: &'a mut Payload) -> HandlerFuture<'a>;
 
     /// Creates a boxed clone of this handler.
@@ -191,13 +192,13 @@ where
 
             let response = self.handler.call(args).await.to_response();
 
-            let (parts, body) = response.into_http_parts();
+            // Erase the concrete body type without dropping Uniroute response
+            // metadata, including any originating construction error.
+            let response = response.map_body(|_, body| {
+                Box::pin(http_body_util::BodyExt::map_err(body, Into::into)) as BoxBody
+            });
 
-            let body: BoxBody = Box::pin(http_body_util::BodyExt::map_err(body, Into::into));
-
-            Ok(HttpResponse::from_response(http::Response::from_parts(
-                parts, body,
-            )))
+            Ok(response)
         })
     }
 
@@ -210,5 +211,42 @@ where
             handler: self.handler.clone(),
             _args: std::marker::PhantomData,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{collections::HashMap, sync::Arc};
+
+    use bytes::Bytes;
+    use http_body_util::{BodyExt, Empty};
+
+    use super::{ErasedHandler, HandlerAdapter};
+    use crate::{
+        Extensions, HttpRequest, HttpResponse, RequestHead, UnirouteError,
+        types::Payload,
+    };
+
+    #[tokio::test]
+    async fn handler_body_erasure_preserves_response_error() {
+        let handler = HandlerAdapter::<_, ()>::new(|| async {
+            HttpResponse::from_error(UnirouteError::Internal(Box::new(
+                std::io::Error::other("response construction failed"),
+            )))
+        });
+
+        let request = HttpRequest::new(
+            RequestHead::default(),
+            Arc::new(Extensions::new()),
+            HashMap::new(),
+        );
+        let mut payload: Payload = Box::pin(
+            Empty::<Bytes>::new().map_err(|never| match never {}),
+        );
+
+        let response = handler.call(&request, &mut payload).await.unwrap();
+
+        assert_eq!(response.status(), http::StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(response.error().is_some());
     }
 }

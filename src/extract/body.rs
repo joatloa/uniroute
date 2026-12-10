@@ -17,7 +17,9 @@ use crate::{error::UnirouteError, request::HttpRequest, types::Payload};
 /// borrow from the request body.
 ///
 /// The request payload is consumed during extraction. The extractor replaces
-/// it with an empty payload before reading the original body.
+/// it with an empty payload before reading the original body. Because handler
+/// extractors share one mutable payload, use at most one body-consuming
+/// extractor (such as `Json<T>`) in a handler.
 ///
 /// `Json<T>` implements [`Deref`] and [`DerefMut`], allowing the extracted
 /// value to be accessed and modified directly through the wrapper.
@@ -49,10 +51,13 @@ use crate::{error::UnirouteError, request::HttpRequest, types::Payload};
 ///
 /// Body-reading errors are propagated through [`UnirouteError`]. JSON
 /// deserialization errors are wrapped in [`UnirouteError::Extractor`].
-pub struct Json<T>(pub T);
+pub struct Json<T>(
+    /// The owned value deserialized from the request body.
+    pub T,
+);
 
 impl<T> Json<T> {
-    /// Consumes the JSON extractor and returns the deserialized value.
+    /// Consumes the wrapper and returns the owned value deserialized from JSON.
     pub fn into_inner(self) -> T {
         self.0
     }

@@ -123,8 +123,8 @@ impl HttpResponse<BoxBody> {
     /// using [`error`](Self::error).
     ///
     /// The response uses `500 Internal Server Error` and an empty body.
-    /// Applications and adapters can inspect the original error and decide
-    /// how it should be handled.
+    /// Applications, middleware, and custom adapters can inspect the original
+    /// error before converting the response to a framework-specific type.
     ///
     /// # Examples
     ///
@@ -510,7 +510,15 @@ impl<B> HttpResponse<B> {
         self.res.into_body()
     }
 
-    /// Splits the response into its HTTP parts and body.
+    /// Splits the response into raw HTTP parts and body.
+    ///
+    /// Returns the `http` crate's [`Parts`] and the concrete body. Unlike
+    /// [`into_parts`](Self::into_parts), this conversion discards the
+    /// Uniroute-specific originating error because that error is not part
+    /// of `http::Response`.
+    ///
+    /// Use [`into_parts`](Self::into_parts) when the error must be retained
+    /// alongside the response metadata.
     pub fn into_http_parts(self) -> (Parts, B) {
         self.res.into_parts()
     }

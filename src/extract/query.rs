@@ -47,10 +47,13 @@ use crate::{error::UnirouteError, request::HttpRequest, types::Payload};
 ///
 /// This extractor reads only the query string from the request URI.
 /// It does not consume or inspect the request body.
-pub struct Query<T>(pub T);
+pub struct Query<T>(
+    /// The owned value deserialized from the request query string.
+    pub T,
+);
 
 impl<T> Query<T> {
-    /// Consumes the Query extractor and returns the deserialized value.
+    /// Consumes the wrapper and returns the owned query-parameter value.
     pub fn into_inner(self) -> T {
         self.0
     }

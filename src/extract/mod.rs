@@ -30,7 +30,10 @@
 //!
 //! Standard [`Option`] and [`Result`] wrappers can be used to change how
 //! extraction failures are handled. Tuples of extractors can be used to
-//! supply multiple handler arguments.
+//! supply multiple handler arguments; every extractor in the tuple receives
+//! the same mutable payload. A body-consuming extractor therefore affects
+//! what later extractors can read, so a handler should normally use at most
+//! one body-consuming extractor.
 //!
 //! # Using extractors
 //!
@@ -85,7 +88,9 @@
 //!
 //! Wrapping an extractor in [`Option`] changes this behavior: a successful
 //! extraction becomes `Some(value)`, while a failed extraction becomes
-//! `None`. The original extraction error is discarded.
+//! `None`. The original extraction error is discarded. Any side effects that
+//! occurred before the failure remain; for example, [`Json`] takes the body
+//! payload before attempting JSON deserialization.
 //!
 //! Wrapping an extractor in [`Result`] preserves the extraction outcome:
 //! successful extraction becomes `Ok(value)`, and a failed extraction
@@ -97,6 +102,8 @@
 //! Implement [`Extract`] to make an application-specific type available
 //! as a handler argument. The implementation defines the error type,
 //! extraction future, and logic for obtaining the value from the request.
+//! The payload is shared sequentially across extractors in a handler argument
+//! tuple, so a custom extractor that consumes it should document that behavior.
 //!
 //! The extraction future must be `Send`, allowing extracted handler
 //! arguments to be used by Uniroute's asynchronous handler pipeline.

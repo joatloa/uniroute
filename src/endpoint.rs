@@ -17,75 +17,101 @@ use crate::{
 // -------------------- OpenAPI Metadata --------------------
 
 /// Describes the request body of an OpenAPI operation.
+///
+/// This is documentation metadata only; it does not change how Uniroute
+/// extracts or validates the actual request body. Use [`crate::extract::Json`]
+/// or another extractor to parse request data at runtime.
 #[derive(Clone, Default)]
 pub struct RequestBody {
-    /// An optional description of the request body.
+    /// An optional human-readable explanation of the request body.
     pub description: Option<String>,
 
-    /// Whether the request body is required.
+    /// Whether clients must send a request body for this operation.
     pub required: bool,
 
-    /// The media types and schemas accepted by the endpoint.
+    /// The accepted media types and optional schemas for the request body.
+    ///
+    /// Each entry becomes an OpenAPI media-type definition.
     pub content: Vec<Content>,
 }
 
 /// Describes an HTTP response in an OpenAPI operation.
+///
+/// This structure contributes to the generated OpenAPI document; it does
+/// not construct the runtime response returned by a handler.
 #[derive(Clone, Default)]
 pub struct Response {
-    /// The HTTP status code represented by this response.
+    /// The HTTP status code documented for this response.
     pub status: StatusCode,
 
-    /// A description of the response.
+    /// A concise explanation of the response represented by `status`.
     pub description: String,
 
-    /// The media types and schemas returned by the response.
+    /// The media types and optional schemas returned with this response.
     pub content: Vec<Content>,
 }
 
-/// Describes content associated with a request or response.
+/// Describes one media type associated with an OpenAPI request or response.
 #[derive(Clone, Default)]
 pub struct Content {
-    /// The media type of the content.
+    /// The media type, such as `application/json` or `text/plain`.
     pub content_type: String,
 
-    /// The OpenAPI schema describing the content, if available.
+    /// The OpenAPI schema describing this media type, when one is available.
+    ///
+    /// Leave this as `None` when the document should advertise the media type
+    /// without an associated schema.
     pub schema: Option<Schema>,
 }
 
-/// OpenAPI documentation metadata for an endpoint.
+/// OpenAPI documentation metadata for a registered endpoint operation.
+///
+/// Attach this value with [`Endpoint::open_api`]. It describes the operation
+/// in the generated OpenAPI document but does not alter runtime routing,
+/// extraction, authentication, or response behavior. For path templates such
+/// as `/users/{id}`, include a path parameter with the same name in
+/// `parameters`; generation validates that every template parameter is
+/// documented.
 #[derive(Clone, Default)]
 pub struct OpenApiMetadata {
-    /// An optional unique identifier for the operation.
+    /// An optional operation identifier that must be unique in the document.
     pub operation_id: Option<String>,
 
-    /// A short summary of the operation.
+    /// A short, display-friendly summary of the operation.
     pub summary: Option<String>,
 
-    /// A longer description of the operation.
+    /// A longer explanation of the operation's behavior.
     pub description: Option<String>,
 
-    /// Tags used to group the operation in the generated documentation.
+    /// Tags used to group this operation in API reference tools.
     pub tags: Vec<String>,
 
-    /// Whether the operation is deprecated.
+    /// Whether clients should treat this operation as deprecated.
     pub deprecated: bool,
 
-    /// Parameters accepted by the operation.
+    /// Parameters accepted by the operation, including path, query, header,
+    /// and cookie parameters. Each `(name, location)` pair must be unique.
     pub parameters: Vec<Parameter>,
 
-    /// Optional request body documentation.
+    /// Optional documentation for the request body. This does not install a
+    /// body extractor or enforce the documented schema at runtime.
     pub request_body: Option<RequestBody>,
 
-    /// The documented responses for the operation.
+    /// Documented responses. Each status code may appear only once.
+    ///
+    /// When empty, generation emits a default `200` response with the
+    /// description `Success`.
     pub responses: Vec<Response>,
 
-    /// Security requirements for this operation.
+    /// Security requirements for this operation. When `Some`, these override
+    /// the document-level security requirements for the operation.
     pub security: Option<Vec<SecurityRequirement>>,
 
-    /// Servers applicable to this operation.
+    /// Servers applicable to this operation, overriding document-level
+    /// servers for this operation when supplied.
     pub servers: Option<Vec<Server>>,
 
-    /// Additional documentation for this operation.
+    /// External documentation associated with this operation.
     pub external_docs: Option<ExternalDocs>,
 }
 
@@ -111,19 +137,35 @@ pub(crate) struct UtoipaPathMetadata {
 // -------------------- Options --------------------
 
 /// Configuration options for an endpoint.
+///
+/// The default value contains no allowed methods. Before an endpoint can be
+/// registered, configure at least one method with [`Endpoint::method`] or
+/// [`Endpoint::methods`].
 #[derive(Clone, Default)]
 pub struct EndpointOptions {
     /// The HTTP methods supported by the endpoint.
+    ///
+    /// A method may occur only once in the list. An empty list or duplicate
+    /// entry causes endpoint registration to return a [`crate::RouteError`].
     pub methods: Vec<Method>,
 }
 
 // -------------------- Endpoint --------------------
 
-/// Defines a route and its request handler.
+/// Defines one route pattern and the handler used for matching requests.
 ///
-/// An endpoint associates a path with a handler, optional HTTP method
-/// restrictions, endpoint-specific middleware, and optional OpenAPI
-/// metadata.
+/// An endpoint associates a path with an asynchronous handler, one or more
+/// HTTP methods, optional endpoint-specific middleware, and optional OpenAPI
+/// metadata. Build an endpoint with [`Endpoint::path`], configure its
+/// handler and methods, then register it with [`crate::Router::endpoint`].
+///
+/// The path syntax follows the route matcher used by Uniroute. Named
+/// parameters use braces, for example `/users/{id}`; their values are
+/// available through [`crate::extract::Path`] or [`HttpRequest::param`].
+///
+/// An endpoint is not registered until it has a handler and at least one
+/// method. Registration rejects duplicate methods and conflicts with an
+/// existing registration for the same path and method.
 pub struct Endpoint {
     pub(crate) path: String,
     pub(crate) handler: Option<Box<dyn ErasedHandler>>,
@@ -136,8 +178,11 @@ pub struct Endpoint {
 impl Endpoint {
     /// Creates an endpoint for the given route path.
     ///
-    /// The path is converted into a `String`. The handler and other
-    /// configuration options can be supplied through the builder methods.
+    /// The path is converted into a `String` and is interpreted by the
+    /// router's path matcher. Use brace-delimited names for parameters, such
+    /// as `/orders/{order_id}`. This method does not register the endpoint;
+    /// attach a handler and at least one HTTP method, then pass it to
+    /// [`crate::Router::endpoint`].
     ///
     /// # Example
     ///
@@ -159,12 +204,17 @@ impl Endpoint {
 
     /// Sets the handler that will process requests matching this endpoint.
     ///
-    /// The handler can receive arguments implementing [`Extract`] and must
-    /// return a value implementing [`ToResponse`].
+    /// The handler can receive one or more arguments implementing
+    /// [`Extract`](crate::extract::Extract). Uniroute extracts those arguments
+    /// from the request and payload before invoking the function. Its output
+    /// must implement [`ToResponse`], allowing the handler to return either a
+    /// convenience value such as `String` or a fully configured
+    /// [`HttpResponse`].
     ///
-    /// Handlers must be `Send + Sync`, and their returned futures must be
-    /// `Send`. Extracted arguments and response bodies must also satisfy the
-    /// necessary `Send` bounds.
+    /// The handler must be `Clone + Send + Sync + 'static`; its future must be
+    /// `Send`. Extracted arguments and the response body must satisfy the
+    /// thread-safety and lifetime bounds required by the request pipeline.
+    /// A handler can have up to twelve extracted arguments.
     ///
     /// The handler is adapted into Uniroute's type-erased handler
     /// representation so endpoints can be stored and dispatched
@@ -195,8 +245,11 @@ impl Endpoint {
 
     /// Restricts this endpoint to a single HTTP method.
     ///
-    /// Replaces any methods previously configured through
-    /// [`Endpoint::method`] or [`Endpoint::methods`].
+    /// Calling this method replaces the full method list, including any
+    /// methods previously supplied with [`Endpoint::methods`]. The endpoint
+    /// must still have a handler before registration. Registering another
+    /// endpoint with the same path and method returns a
+    /// [`crate::RouteError::DuplicateMethod`].
     ///
     /// # Example
     ///
@@ -214,8 +267,9 @@ impl Endpoint {
 
     /// Restricts this endpoint to the supplied HTTP methods.
     ///
-    /// Replaces any methods previously configured through
-    /// [`Endpoint::method`] or [`Endpoint::methods`].
+    /// Replaces the existing method list rather than extending it. The
+    /// iterator must yield at least one method, and each method must be
+    /// unique; an empty or duplicate list is rejected during registration.
     ///
     /// # Example
     ///
@@ -281,6 +335,27 @@ impl Endpoint {
     // -------------------- OpenAPI --------------------
 
     /// Attaches manually defined OpenAPI documentation metadata.
+    ///
+    /// The metadata is recorded only when the endpoint is successfully
+    /// registered with a handler. It contributes to [`crate::Router::openapi`] and
+    /// the built-in OpenAPI JSON and Scalar routes, but does not validate
+    /// runtime requests or change the handler's response. For a route such as
+    /// `/users/{id}`, document an `id` path parameter in the metadata.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use uniroute::{Endpoint, Method, OpenApiMetadata};
+    ///
+    /// let endpoint = Endpoint::path("/health")
+    ///     .method(Method::GET)
+    ///     .handler(|| async { "ok" })
+    ///     .open_api(OpenApiMetadata {
+    ///         operation_id: Some("getHealth".into()),
+    ///         summary: Some("Check service health".into()),
+    ///         ..OpenApiMetadata::default()
+    ///     });
+    /// ```
     pub fn open_api(mut self, metadata: OpenApiMetadata) -> Self {
         self.open_api = Some(metadata);
         self
@@ -290,7 +365,7 @@ impl Endpoint {
     ///
     /// The generated path and HTTP methods are used when generating OpenAPI
     /// documentation. The generated path must match the path supplied to
-    /// [`Endpoint::path`].
+    /// [`Endpoint::path`], including parameter names and braces.
     ///
     /// This method also configures the endpoint's allowed HTTP methods from
     /// the generated operation. Calling [`Endpoint::method`] or
@@ -298,13 +373,15 @@ impl Endpoint {
     /// endpoint registration to fail if they no longer match the generated
     /// operation.
     ///
-    /// The Utoipa macro must use `impl_for` to implement its generated
-    /// operation on the supplied marker type.
+    /// The Utoipa macro must use `impl_for = Marker` to implement its
+    /// generated operation on the supplied marker type. Add `utoipa` as a
+    /// direct dependency when using its path and schema macros. This method
+    /// copies referenced schemas into the generated document's components.
     ///
     /// # Example
     ///
     /// ```
-    /// use uniroute::{Endpoint};
+    /// use uniroute::Endpoint;
     ///
     /// pub struct GetTodo;
     ///

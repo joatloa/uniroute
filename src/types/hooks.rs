@@ -46,7 +46,10 @@ pub enum OnRequest {
     /// response is used as the result of the request.
     ///
     /// The response can be any type implementing [`crate::ToResponse`].
-    Response(HttpResponse),
+    Response(
+        /// The response returned without route matching or handler execution.
+        HttpResponse,
+    ),
 }
 
 impl OnRequest {

@@ -44,10 +44,16 @@ use crate::{error::UnirouteError, request::HttpRequest, types::Payload};
 ///
 /// Extraction fails if no value of type `T` is present in the request
 /// extensions. The failure is returned as [`UnirouteError::Extractor`].
-pub struct Extension<T>(pub T);
+pub struct Extension<T>(
+    /// The cloned value retrieved from the request extensions.
+    pub T,
+);
 
 impl<T> Extension<T> {
-    /// Consumes the Extension extractor and returns the deserialized value.
+    /// Consumes the wrapper and returns the owned extension value.
+    ///
+    /// The value was cloned from the request extensions during extraction;
+    /// returning it does not remove or modify the stored extension.
     pub fn into_inner(self) -> T {
         self.0
     }

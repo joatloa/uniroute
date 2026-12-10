@@ -38,10 +38,13 @@ use crate::{HttpRequest, error::UnirouteError, extract::Extract, types::Payload}
 /// This makes it possible to retain or modify the extracted map without
 /// borrowing from the request.
 #[derive(Debug, Clone)]
-pub struct Headers(pub HeaderMap);
+pub struct Headers(
+    /// The owned clone of the request header map.
+    pub HeaderMap,
+);
 
 impl Headers {
-    /// Consumes the Headers extractor and returns the deserialized value.
+    /// Consumes the wrapper and returns the owned clone of the request headers.
     pub fn into_inner(self) -> HeaderMap {
         self.0
     }

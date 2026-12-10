@@ -35,6 +35,8 @@ impl Hasher for NoOpHasher {
 ///
 /// Values are shared through `Arc`, allowing the extensions map to be cloned
 /// without requiring the stored values themselves to implement `Clone`.
+/// Each type can have at most one value in a map; inserting another value
+/// of that concrete type replaces the previous entry.
 #[derive(Clone, Default)]
 pub struct Extensions {
     map: HashMap<TypeId, Arc<dyn Any + Send + Sync>, BuildHasherDefault<NoOpHasher>>,
@@ -49,8 +51,9 @@ impl Extensions {
 
     /// Inserts a value into the extensions.
     ///
-    /// If a value of the same type already exists, it is replaced and
-    /// returned as an `Arc`.
+    /// If a value of the same type already exists, its entry is replaced
+    /// and the previous value is returned as an `Arc`. Other clones of this
+    /// extensions map may continue to hold the previous allocation.
     pub fn insert<T: Send + Sync + 'static>(&mut self, value: T) -> Option<Arc<T>> {
         self.map
             .insert(TypeId::of::<T>(), Arc::new(value))
@@ -80,7 +83,10 @@ impl Extensions {
     /// Returns a mutable reference to the value of type `T`, if present
     /// and uniquely owned.
     ///
-    /// Returns `None` if another clone of the extensions map shares the value.
+    /// Returns `None` when the type is absent or the stored `Arc` is shared
+    /// with another clone of the extensions map. Use [`get_or_insert`] or
+    /// [`get_or_insert_with`] when copy-on-write mutation is required; those
+    /// methods require `T: Clone`.
     pub fn get_mut<T: 'static>(&mut self) -> Option<&mut T> {
         self.map
             .get_mut(&TypeId::of::<T>())
@@ -92,7 +98,9 @@ impl Extensions {
     /// `value` if no value of that type is already present.
     ///
     /// If the value is shared with another extensions map, it is cloned
-    /// into a new allocation before returning a mutable reference.
+    /// into a new allocation before returning a mutable reference. The
+    /// supplied `value` is evaluated before the lookup, even when an entry
+    /// already exists.
     pub fn get_or_insert<T: Send + Sync + Clone + 'static>(&mut self, value: T) -> &mut T {
         self.get_or_insert_with(|| value)
     }
@@ -101,7 +109,8 @@ impl Extensions {
     /// a value computed by `default` if no value of that type is present.
     ///
     /// If the value is shared with another extensions map, it is cloned
-    /// into a new allocation before returning a mutable reference.
+    /// into a new allocation before returning a mutable reference. The
+    /// closure is called only when no value of type `T` is present.
     pub fn get_or_insert_with<T, F>(&mut self, default: F) -> &mut T
     where
         T: Send + Sync + Clone + 'static,
@@ -126,10 +135,11 @@ impl Extensions {
             .expect("Extensions map should contain a uniquely owned T value")
     }
 
-    /// Removes and returns the value of type `T`, if present.
+    /// Removes this map's entry for `T` and returns the stored `Arc`, if present.
     ///
-    /// Returns `None` if another clone of the extensions map still holds
-    /// the value.
+    /// Removing the entry does not invalidate values already obtained from
+    /// this map or from its clones: those `Arc`s keep the allocation alive.
+    /// Returns `None` only when this map has no entry of type `T`.
     pub fn remove<T: Send + Sync + 'static>(&mut self) -> Option<Arc<T>> {
         self.map
             .remove(&TypeId::of::<T>())

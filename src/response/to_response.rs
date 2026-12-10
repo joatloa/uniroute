@@ -70,23 +70,33 @@ use crate::{
 /// # Result responses
 ///
 /// Returning a `Result` allows either the success value or error value
-/// to determine the response:
+/// to determine the response. The `Err` branch is **not** automatically
+/// assigned an error status; its type must produce the status you want:
 ///
 /// ```
-/// use uniroute::ToResponse;
+/// use uniroute::{HttpResponse, ToResponse, types::BoxBody};
 ///
-/// let success = Ok::<String, Vec<u8>>("Completed".to_owned()).to_response();
-/// let failure = Err::<String, Vec<u8>>(b"Failed".to_vec()).to_response();
+/// struct InvalidInput;
 ///
-/// assert_eq!(success.status(), http::StatusCode::OK);
-/// assert_eq!(failure.status(), http::StatusCode::OK);
+/// impl ToResponse for InvalidInput {
+///     type Body = BoxBody;
+///
+///     fn to_response(self) -> HttpResponse<Self::Body> {
+///         HttpResponse::BadRequest().body("The supplied input is invalid")
+///     }
+/// }
+///
+/// let result: Result<String, InvalidInput> = Err(InvalidInput);
+/// let response = result.to_response();
+///
+/// assert_eq!(response.status(), http::StatusCode::BAD_REQUEST);
 /// ```
 ///
 /// Both branches can use different body types. The resulting response
 /// uses [`EitherBody`] to represent either body without erasing its type.
 ///
 /// The status and other response metadata are determined by the respective
-/// `ToResponse` implementations.
+/// [`ToResponse`] implementations, not by whether the value is `Ok` or `Err`.
 ///
 /// # Custom implementations
 ///

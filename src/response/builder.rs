@@ -7,7 +7,7 @@ use http_body::Body;
 use http_body_util::{BodyExt, Full};
 use serde::Serialize;
 
-use crate::{UnirouteError, types::BoxBody, utils::empty_response};
+use crate::{UnirouteError, header::TryIntoHeaderPair, types::BoxBody, utils::empty_response};
 
 use super::{Cookie, HttpResponse};
 
@@ -17,11 +17,16 @@ use super::{Cookie, HttpResponse};
 /// headers, cookies, extensions, and the response body.
 ///
 /// Configuration methods take `&mut self` and return `&mut Self`, allowing
-/// multiple settings to be chained. Errors encountered during configuration
-/// are stored and returned when the response is finalized.
+/// multiple settings to be chained. Header conversion and JSON serialization
+/// errors are stored in the builder rather than returned immediately. When
+/// the response is finalized, the status becomes `500 Internal Server Error`
+/// and the originating error is attached to the resulting [`HttpResponse`].
+/// The first stored error is retained.
 ///
-/// The builder can only be finalized once. After finalization, its response
-/// is no longer available.
+/// Finalizing methods such as [`body`](Self::body), [`json`](Self::json), and
+/// [`finish`](Self::finish) consume the current response state. Calling one
+/// of them again on the same builder panics; use [`take`](Self::take) before
+/// finalization when you need to reuse a builder.
 ///
 /// # Examples
 ///
@@ -34,7 +39,7 @@ use super::{Cookie, HttpResponse};
 /// let mut builder = HttpResponse::build(StatusCode::CREATED);
 ///
 /// let response = builder
-///     .insert_header(header::CONTENT_TYPE, HeaderValue::from_static("text/plain"))
+///     .content_type("text/plain")
 ///     .body("Resource created");
 /// ```
 ///
@@ -105,7 +110,9 @@ impl HttpResponseBuilder {
 
     /// Sets the response status code.
     ///
-    /// Returns the builder to allow further configuration.
+    /// This change is ignored after a builder error has been stored or after
+    /// the response has been taken/finalized. Returns the builder to allow
+    /// further configuration.
     pub fn status(&mut self, status: StatusCode) -> &mut Self {
         if let Some(response) = self.inner_mut() {
             *response.status_mut() = status;
@@ -114,9 +121,11 @@ impl HttpResponseBuilder {
         self
     }
 
-    /// Sets the HTTP protocol version.
+    /// Sets the HTTP protocol version recorded in the response.
     ///
-    /// Returns the builder to allow further configuration.
+    /// This is response metadata; the server adapter decides which protocol
+    /// version is used on the connection. The change is ignored after a
+    /// builder error has been stored or the response has been finalized.
     pub fn version(&mut self, version: Version) -> &mut Self {
         if let Some(response) = self.inner_mut() {
             *response.version_mut() = version;
@@ -128,29 +137,57 @@ impl HttpResponseBuilder {
     /// Inserts a header into the response.
     ///
     /// If a header with the same name already exists, its existing values
-    /// are replaced.
+    /// are replaced. If the name or value cannot be converted into a valid
+    /// HTTP header, the first conversion error is stored; the response is
+    /// finalized as a `500 Internal Server Error` and exposes the error via
+    /// [`HttpResponse::error`].
     ///
     /// Returns the builder to allow further configuration.
-    pub fn insert_header(&mut self, name: HeaderName, value: HeaderValue) -> &mut Self {
-        if let Some(response) = self.inner_mut() {
-            response.headers_mut().insert(name, value);
-        }
+    pub fn insert_header<H>(&mut self, header: H) -> &mut Self
+    where
+        H: TryIntoHeaderPair,
+    {
+        match header.try_into_pair() {
+            Ok((name, value)) => {
+                if let Some(response) = self.inner_mut() {
+                    response.headers_mut().insert(name, value);
+                }
 
-        self
+                self
+            }
+            Err(error) => {
+                self.set_error(error);
+
+                self
+            }
+        }
     }
 
     /// Appends a header to the response.
     ///
     /// Unlike [`insert_header`](Self::insert_header), this method preserves
-    /// existing values for the same header name.
+    /// existing values for the same header name. Invalid header inputs are
+    /// stored as builder errors and attached to the finalized response.
     ///
     /// Returns the builder to allow further configuration.
-    pub fn append_header(&mut self, name: HeaderName, value: HeaderValue) -> &mut Self {
-        if let Some(response) = self.inner_mut() {
-            response.headers_mut().append(name, value);
-        }
+    pub fn append_header<H>(&mut self, header: H) -> &mut Self
+    where
+        H: TryIntoHeaderPair,
+    {
+        match header.try_into_pair() {
+            Ok((name, value)) => {
+                if let Some(response) = self.inner_mut() {
+                    response.headers_mut().append(name, value);
+                }
 
-        self
+                self
+            }
+            Err(error) => {
+                self.set_error(error);
+
+                self
+            }
+        }
     }
 
     /// Removes all values associated with a header name.
@@ -167,9 +204,14 @@ impl HttpResponseBuilder {
     /// Sets the response content type.
     ///
     /// Replaces any existing `Content-Type` header with the supplied value.
-    /// The value must be a valid static HTTP header value.
-    pub fn content_type(&mut self, content_type: &'static str) -> &mut Self {
-        self.insert_header(CONTENT_TYPE, HeaderValue::from_static(content_type))
+    /// Invalid values are handled like [`insert_header`](Self::insert_header):
+    /// the error is stored and appears on the finalized response.
+    pub fn content_type<V>(&mut self, content_type: V) -> &mut Self
+    where
+        V: TryInto<HeaderValue>,
+        V::Error: std::error::Error + Send + Sync + 'static,
+    {
+        self.insert_header((CONTENT_TYPE, content_type))
     }
 
     /// Adds a cookie to the response.
@@ -185,7 +227,7 @@ impl HttpResponseBuilder {
         let cookie = cookie.into();
 
         match HeaderValue::from_str(&cookie.to_string()) {
-            Ok(value) => self.append_header(SET_COOKIE, value),
+            Ok(value) => self.append_header((SET_COOKIE, value)),
             Err(error) => self.set_error(UnirouteError::Internal(Box::new(error))),
         }
     }
@@ -217,6 +259,10 @@ impl HttpResponseBuilder {
     /// The supplied value is converted into [`Bytes`] and wrapped in a
     /// full body. The resulting response uses Uniroute's default
     /// type-erased [`BoxBody`].
+    ///
+    /// This finalizes the builder. If a configuration error was stored,
+    /// the response status is changed to `500 Internal Server Error` and
+    /// the originating error is available through [`HttpResponse::error`].
     pub fn body<T>(&mut self, body: T) -> HttpResponse
     where
         T: Into<Bytes>,
@@ -231,7 +277,8 @@ impl HttpResponseBuilder {
     ///
     /// This method preserves the concrete body type in the returned
     /// [`HttpResponse`]. The body must produce [`Bytes`] and use
-    /// [`UnirouteError`] as its error type.
+    /// [`UnirouteError`] as its error type. This finalizes the builder and
+    /// returns the body without boxing it.
     pub fn message_body<B>(&mut self, body: B) -> HttpResponse<B>
     where
         B: Body<Data = Bytes, Error = UnirouteError> + 'static,
@@ -244,7 +291,7 @@ impl HttpResponseBuilder {
     /// This method is intended for bodies that produce data incrementally.
     /// The concrete body type is preserved in the returned
     /// [`HttpResponse`]. The body must produce [`Bytes`] and use
-    /// [`UnirouteError`] as its error type.
+    /// [`UnirouteError`] as its error type. This finalizes the builder.
     pub fn streaming<B>(&mut self, body: B) -> HttpResponse<B>
     where
         B: Body<Data = Bytes, Error = UnirouteError> + 'static,
@@ -255,8 +302,12 @@ impl HttpResponseBuilder {
     /// Serializes a value as JSON and sets it as the response body.
     ///
     /// The response content type is set to `application/json`.
-    /// If serialization fails, the error is stored and returned when the
-    /// response is finalized.
+    ///
+    /// This method finalizes the builder and returns an [`HttpResponse`],
+    /// not a `Result`. If serialization fails, it produces an empty-body
+    /// `500 Internal Server Error` response and stores the serialization
+    /// error for inspection through [`HttpResponse::error`]. Any earlier
+    /// builder error is preserved instead of being replaced.
     pub fn json(&mut self, value: impl Serialize) -> HttpResponse {
         match serde_json::to_vec(&value) {
             Ok(body) => {
@@ -277,7 +328,11 @@ impl HttpResponseBuilder {
     /// Finalizes the response with an empty body.
     ///
     /// Any configuration error stored by the builder is associated with
-    /// the resulting response.
+    /// the resulting response. If an error was stored, the final status is
+    /// `500 Internal Server Error`; otherwise the configured status is kept.
+    ///
+    /// This finalizes the builder. A second finalization without calling
+    /// [`take`](Self::take) panics.
     pub fn finish(&mut self) -> HttpResponse {
         self.body(Bytes::new())
     }
@@ -286,7 +341,8 @@ impl HttpResponseBuilder {
     /// initialized with a fresh `200 OK` response.
     ///
     /// This transfers the current response construction state into another
-    /// builder while allowing the original builder to be reused.
+    /// builder while allowing the original builder to be reused. The original
+    /// builder is reset to a fresh `200 OK` response with no stored error.
     pub fn take(&mut self) -> Self {
         let taken = Self {
             response: self.response.take(),

@@ -30,13 +30,17 @@ use crate::endpoint::{Content, OpenApiMetadata, Response, UtoipaPathMetadata};
 
 /// Document-level configuration for generated OpenAPI documents.
 ///
-/// `OpenApiConfig` controls the metadata and optional OpenAPI features
-/// applied when Uniroute generates its OpenAPI document.
-///
-/// The configuration can be used to customize the document title and
-/// version, configure API servers and reusable components, define global
-/// security requirements and tags, and specify the paths used by the
+/// `OpenApiConfig` controls document-level OpenAPI settings and the optional
 /// built-in documentation endpoints.
+///
+/// Its `title` and `document_version` are used when the built-in JSON and
+/// Scalar routes generate a document. When calling
+/// [`Router::openapi`](crate::Router::openapi) directly, the method's
+/// `title` and `version` arguments initialize a new document instead; an
+/// imported document retains its own `info` section.
+/// The remaining settings configure API servers, reusable components,
+/// global security requirements, tags, external documentation, and the
+/// paths used by the built-in endpoints.
 ///
 /// By default, Uniroute generates an OpenAPI document with the title
 /// `"Uniroute API"` and version `"0.1.0"`. The Scalar reference page and
@@ -59,13 +63,18 @@ use crate::endpoint::{Content, OpenApiMetadata, Response, UtoipaPathMetadata};
 /// [`without_json`](Self::without_json).
 #[derive(Clone)]
 pub struct OpenApiConfig {
-    /// Title used in the generated OpenAPI document.
+    /// API title used by the built-in OpenAPI routes when generating a document.
+    ///
+    /// Direct calls to [`Router::openapi`](crate::Router::openapi) use the
+    /// title passed to that method when initializing a new document.
     pub title: String,
 
-    /// Version of the API described by the document.
+    /// API version used by the built-in OpenAPI routes when generating a document.
     ///
     /// This is distinct from the OpenAPI specification version configured
-    /// through [`version`](Self::version).
+    /// through the `version` field. Direct calls to
+    /// [`Router::openapi`](crate::Router::openapi) use the method's `version`
+    /// argument when initializing a new document.
     pub document_version: String,
 
     /// Path serving the Scalar API reference page.
@@ -568,7 +577,6 @@ pub(crate) fn openapi_operation(metadata: &OpenApiMetadata) -> Result<Value, Ope
     operation.insert("deprecated".into(), json!(metadata.deprecated));
 
     // ----- Parameters
-
     if !metadata.parameters.is_empty() {
         operation.insert(
             "parameters".into(),
@@ -577,7 +585,6 @@ pub(crate) fn openapi_operation(metadata: &OpenApiMetadata) -> Result<Value, Ope
     }
 
     // ----- Request Body
-
     if let Some(request_body) = &metadata.request_body {
         let mut body = Map::new();
 
@@ -592,7 +599,6 @@ pub(crate) fn openapi_operation(metadata: &OpenApiMetadata) -> Result<Value, Ope
     }
 
     // ----- Responses
-
     let mut responses = Map::new();
 
     for response in &metadata.responses {
@@ -614,19 +620,16 @@ pub(crate) fn openapi_operation(metadata: &OpenApiMetadata) -> Result<Value, Ope
     operation.insert("responses".into(), Value::Object(responses));
 
     // ----- Security
-
     if let Some(security) = &metadata.security {
         operation.insert("security".into(), serde_json::to_value(security)?);
     }
 
     // ----- Servers
-
     if let Some(servers) = &metadata.servers {
         operation.insert("servers".into(), serde_json::to_value(servers)?);
     }
 
     // ----- External Documentation
-
     if let Some(external_docs) = &metadata.external_docs {
         operation.insert("externalDocs".into(), serde_json::to_value(external_docs)?);
     }
@@ -734,7 +737,6 @@ pub(crate) fn generate_openapi(
     version: String,
 ) -> Result<OpenApi, OpenApiError> {
     // ----- Initialize Document
-
     let mut document = if let Some(imported_document) = imported_document {
         serde_json::to_value(imported_document)?
     } else {
@@ -744,7 +746,6 @@ pub(crate) fn generate_openapi(
     };
 
     // ----- Collect Existing Operation IDs
-
     let mut operation_ids = HashSet::new();
 
     if let Some(paths) = document.get("paths").and_then(Value::as_object) {
@@ -752,7 +753,6 @@ pub(crate) fn generate_openapi(
     }
 
     // ----- Collect Utoipa Schemas
-
     for utoipa_path in utoipa_paths {
         for (name, schema) in (utoipa_path.schemas)()? {
             merge_component_entry(&mut document, "schemas", &name, schema)?;
@@ -760,7 +760,6 @@ pub(crate) fn generate_openapi(
     }
 
     // ----- Get Mutable Paths
-
     let document_object = document
         .as_object_mut()
         .ok_or_else(|| OpenApiError::InvalidDocument("document root must be an object".into()))?;
@@ -772,7 +771,6 @@ pub(crate) fn generate_openapi(
         .ok_or_else(|| OpenApiError::InvalidDocument("`paths` must be an object".into()))?;
 
     // ----- Merge Manual Operations
-
     for (path, method, metadata) in operations {
         let Some(method_name) = openapi_method_name(method) else {
             continue;
@@ -786,7 +784,6 @@ pub(crate) fn generate_openapi(
     }
 
     // ----- Merge Utoipa Operations
-
     for utoipa_path in utoipa_paths {
         let operation = (utoipa_path.operation)()?;
 
@@ -806,13 +803,11 @@ pub(crate) fn generate_openapi(
     }
 
     // ----- Apply Document Configuration
-
     if let Some(config) = config {
         apply_config(&mut document, config)?;
     }
 
     // ----- Deserialize Document
-
     Ok(serde_json::from_value(document)?)
 }
 
