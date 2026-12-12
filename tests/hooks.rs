@@ -1,36 +1,28 @@
-mod common;
-
-use actix_web::{http::StatusCode, test};
-use http::Method;
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
 };
-use uniroute::{Endpoint, HttpResponse, OnRequest, Router};
+use uniroute::{Endpoint, HttpResponse, Method, OnRequest, Router, StatusCode, test};
 
 // -------------------- Request and Response Hooks --------------------
 
-#[actix_web::test]
+#[tokio::test]
 async fn on_request_can_short_circuit() {
     // ----- Setup
     let router = Router::new().on_request(|_request, _payload| async {
         OnRequest::Response(HttpResponse::Unauthorized().finish())
     });
 
-    let app = init_app!(router);
-
     // ----- Execute request
-    let response = test::call_service(
-        &app,
-        test::TestRequest::get().uri("/not-registered").to_request(),
-    )
-    .await;
+    let response = test::call_service(&router, test::TestRequest::get().uri("/not-registered"))
+        .await
+        .unwrap();
 
     // ----- Verify Response
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }
 
-#[actix_web::test]
+#[tokio::test]
 async fn on_request_can_continue() {
     // ----- Setup
     let router = Router::new()
@@ -42,16 +34,14 @@ async fn on_request_can_continue() {
         )
         .unwrap();
 
-    let app = init_app!(router);
-
     // ----- Execute request
-    let response = test::call_service(&app, test::TestRequest::get().uri("/").to_request()).await;
+    let body = test::call_and_read_body(&router, test::TestRequest::get().uri("/")).await.unwrap();
 
     // ----- Verify Response
-    assert_eq!(test::read_body(response).await.as_ref(), b"continued");
+    assert_eq!(body.as_ref(), b"continued");
 }
 
-#[actix_web::test]
+#[tokio::test]
 async fn on_response_runs_after_successful_handler() {
     // ----- Setup
     let calls = Arc::new(AtomicUsize::new(0));
@@ -72,16 +62,16 @@ async fn on_response_runs_after_successful_handler() {
         )
         .unwrap();
 
-    let app = init_app!(router);
-
     // ----- Execute request
-    let _ = test::call_service(&app, test::TestRequest::get().uri("/").to_request()).await;
+    let _ = test::call_service(&router, test::TestRequest::get().uri("/"))
+        .await
+        .unwrap();
 
     // ----- Verify Hook Execution
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
 
-#[actix_web::test]
+#[tokio::test]
 async fn on_response_does_not_run_for_404() {
     // ----- Setup
     let calls = Arc::new(AtomicUsize::new(0));
@@ -95,16 +85,16 @@ async fn on_response_does_not_run_for_404() {
         }
     });
 
-    let app = init_app!(router);
-
     // ----- Execute request
-    let _ = test::call_service(&app, test::TestRequest::get().uri("/missing").to_request()).await;
+    let _ = test::call_service(&router, test::TestRequest::get().uri("/missing"))
+        .await
+        .unwrap();
 
     // ----- Verify Hook Execution
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 }
 
-#[actix_web::test]
+#[tokio::test]
 async fn on_error_converts_handler_error_to_response() {
     // ----- Setup
     let router = Router::new()
@@ -115,12 +105,12 @@ async fn on_error_converts_handler_error_to_response() {
             )))
         });
 
-    let app = init_app!(router);
-
     // ----- Execute request
-    let response = test::call_service(&app, test::TestRequest::get().uri("/").to_request()).await;
+    let response = test::call_service(&router, test::TestRequest::get().uri("/"))
+        .await
+        .unwrap();
 
     // ----- Verify Response
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(test::read_body(response).await.as_ref(), b"handled");
+    assert_eq!(test::read_body(response).await.unwrap().as_ref(), b"handled");
 }

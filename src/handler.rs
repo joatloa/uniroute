@@ -219,20 +219,20 @@ mod tests {
     use std::{collections::HashMap, sync::Arc};
 
     use bytes::Bytes;
+    use http::StatusCode;
     use http_body_util::{BodyExt, Empty};
 
     use super::{ErasedHandler, HandlerAdapter};
     use crate::{
-        Extensions, HttpRequest, HttpResponse, RequestHead, UnirouteError,
-        types::Payload,
+        Extensions, HttpRequest, HttpResponse, RequestHead, UnirouteError, types::Payload,
     };
 
     #[tokio::test]
     async fn handler_body_erasure_preserves_response_error() {
         let handler = HandlerAdapter::<_, ()>::new(|| async {
-            HttpResponse::from_error(UnirouteError::Internal(Box::new(
-                std::io::Error::other("response construction failed"),
-            )))
+            HttpResponse::from_error(UnirouteError::Internal(Box::new(std::io::Error::other(
+                "response construction failed",
+            ))))
         });
 
         let request = HttpRequest::new(
@@ -240,13 +240,11 @@ mod tests {
             Arc::new(Extensions::new()),
             HashMap::new(),
         );
-        let mut payload: Payload = Box::pin(
-            Empty::<Bytes>::new().map_err(|never| match never {}),
-        );
+        let mut payload: Payload = Box::pin(Empty::<Bytes>::new().map_err(|never| match never {}));
 
         let response = handler.call(&request, &mut payload).await.unwrap();
 
-        assert_eq!(response.status(), http::StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
         assert!(response.error().is_some());
     }
 }

@@ -1,7 +1,6 @@
-
 [package]
 name = "uniroute"
-version = "0.2.5"
+version = "0.2.6"
 edition = "2024"
 rust-version = "1.85"
 
@@ -92,32 +91,26 @@ required-features = ["actix", "axum", "rocket"]
 [[test]]
 name = "router"
 path = "tests/router.rs"
-required-features = ["actix"]
 
 [[test]]
 name = "handlers"
 path = "tests/handlers.rs"
-required-features = ["actix"]
 
 [[test]]
 name = "extractors"
 path = "tests/extractors.rs"
-required-features = ["actix"]
 
 [[test]]
 name = "middleware"
 path = "tests/middleware.rs"
-required-features = ["actix"]
 
 [[test]]
 name = "hooks"
 path = "tests/hooks.rs"
-required-features = ["actix"]
 
 [[test]]
 name = "app_data"
 path = "tests/app_data.rs"
-required-features = ["actix"]
 
 [[test]]
 name = "actix_adapter"
@@ -133,6 +126,10 @@ required-features = ["axum"]
 name = "rocket_adapter"
 path = "tests/adapters/rocket.rs"
 required-features = ["rocket"]
+
+[[test]]
+name = "testing"
+path = "tests/testing.rs"
 
 [[test]]
 name = "responses"

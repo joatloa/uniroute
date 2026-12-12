@@ -1,13 +1,14 @@
-mod common;
-
-use actix_web::{http::StatusCode, test};
-use http::{HeaderValue, Method, header::HeaderName};
 use std::sync::{Arc, Mutex};
-use uniroute::{Endpoint, HttpRequest, HttpResponse, Next, Payload, Router, UnirouteError};
+
+use uniroute::{
+    Endpoint, HttpRequest, HttpResponse, Method, Next, Payload, Router, StatusCode, UnirouteError,
+    header::{HeaderName, HeaderValue},
+    test,
+};
 
 // -------------------- Middleware --------------------
 
-#[actix_web::test]
+#[tokio::test]
 async fn router_middleware_runs_in_registration_order() {
     // ----- Setup
     let events = Arc::new(Mutex::new(Vec::<String>::new()));
@@ -44,10 +45,10 @@ async fn router_middleware_runs_in_registration_order() {
         )
         .unwrap();
 
-    let app = init_app!(router);
-
     // ----- Execute request
-    let _ = test::call_service(&app, test::TestRequest::get().uri("/").to_request()).await;
+    let _ = test::call_service(&router, test::TestRequest::get().uri("/"))
+        .await
+        .unwrap();
 
     // ----- Verify Execution Order
     assert_eq!(
@@ -61,25 +62,24 @@ async fn router_middleware_runs_in_registration_order() {
     );
 }
 
-#[actix_web::test]
+#[tokio::test]
 async fn router_middleware_can_short_circuit() {
     // ----- Setup
     let router = Router::new().middleware(|_req, _payload, _next| async {
         Ok(HttpResponse::Forbidden().body("blocked"))
     });
 
-    let app = init_app!(router);
-
     // ----- Execute request
-    let response =
-        test::call_service(&app, test::TestRequest::get().uri("/anything").to_request()).await;
+    let response = test::call_service(&router, test::TestRequest::get().uri("/anything"))
+        .await
+        .unwrap();
 
     // ----- Verify Response
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
-    assert_eq!(test::read_body(response).await.as_ref(), b"blocked");
+    assert_eq!(test::read_body(response).await.unwrap().as_ref(), b"blocked");
 }
 
-#[actix_web::test]
+#[tokio::test]
 async fn middleware_wraps_not_found_response() {
     // ----- Setup
     let router = Router::new().middleware(|req, payload, next| async move {
@@ -93,18 +93,17 @@ async fn middleware_wraps_not_found_response() {
         Ok(response)
     });
 
-    let app = init_app!(router);
-
     // ----- Execute request
-    let response =
-        test::call_service(&app, test::TestRequest::get().uri("/missing").to_request()).await;
+    let response = test::call_service(&router, test::TestRequest::get().uri("/missing"))
+        .await
+        .unwrap();
 
     // ----- Verify Response
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
     assert_eq!(response.headers().get("x-wrapped").unwrap(), "yes");
 }
 
-#[actix_web::test]
+#[tokio::test]
 async fn endpoint_middleware_runs_around_handler() {
     // ----- Setup
     let events = Arc::new(Mutex::new(Vec::<&'static str>::new()));
@@ -138,10 +137,10 @@ async fn endpoint_middleware_runs_around_handler() {
         )
         .unwrap();
 
-    let app = init_app!(router);
-
     // ----- Execute request
-    let _ = test::call_service(&app, test::TestRequest::get().uri("/").to_request()).await;
+    let _ = test::call_service(&router, test::TestRequest::get().uri("/"))
+        .await
+        .unwrap();
 
     // ----- Verify Execution Order
     assert_eq!(*events.lock().unwrap(), ["before", "handler", "after"]);

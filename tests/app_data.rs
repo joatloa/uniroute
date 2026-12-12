@@ -1,12 +1,8 @@
-mod common;
-
-use actix_web::test;
-use http::Method;
-use uniroute::{Endpoint, Router, extract::Data};
+use uniroute::{Endpoint, Method, Router, extract::Data, test};
 
 // -------------------- Application Data --------------------
 
-#[actix_web::test]
+#[tokio::test]
 async fn shared_app_data_is_extracted() {
     // ----- Setup
     let router = Router::new()
@@ -18,18 +14,16 @@ async fn shared_app_data_is_extracted() {
         )
         .unwrap();
 
-    let app = init_app!(router);
-
     // ----- Execute request
-    let response = test::call_service(&app, test::TestRequest::get().uri("/").to_request()).await;
+    let body = test::call_and_read_body(&router, test::TestRequest::get().uri("/")).await.unwrap();
 
     // ----- Verify Response
-    assert_eq!(test::read_body(response).await.as_ref(), b"shared");
+    assert_eq!(body.as_ref(), b"shared");
 }
 
 // -------------------- Shared Data and Router Cloning --------------------
 
-#[actix_web::test]
+#[tokio::test]
 async fn shared_app_data_is_available_through_router_clones() {
     // ----- Setup
     let router = Router::new()
@@ -43,15 +37,16 @@ async fn shared_app_data_is_available_through_router_clones() {
 
     let clone = router.clone();
 
-    let app_one = init_app!(router);
-    let app_two = init_app!(clone);
-
     // ----- Execute Requests
-    let first = test::call_service(&app_one, test::TestRequest::get().uri("/").to_request()).await;
+    let first = test::call_and_read_body(&router, test::TestRequest::get().uri("/"))
+        .await
+        .unwrap();
 
-    let second = test::call_service(&app_two, test::TestRequest::get().uri("/").to_request()).await;
+    let second = test::call_and_read_body(&clone, test::TestRequest::get().uri("/"))
+        .await
+        .unwrap();
 
     // ----- Verify Responses
-    assert_eq!(test::read_body(first).await.as_ref(), b"42");
-    assert_eq!(test::read_body(second).await.as_ref(), b"42");
+    assert_eq!(first.as_ref(), b"42");
+    assert_eq!(second.as_ref(), b"42");
 }

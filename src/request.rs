@@ -177,13 +177,29 @@ impl HttpRequest {
         app_data: Arc<Extensions>,
         match_info: HashMap<String, String>,
     ) -> Self {
+        Self::from_parts(head, app_data, Extensions::default(), match_info, None)
+    }
+
+    /// Creates a new request from all of its components.
+    ///
+    /// This constructor allows callers such as the testing utilities to
+    /// start a request with existing extensions, match information, and a
+    /// matched route pattern. Router dispatch normally populates the last
+    /// two when a route matches.
+    pub(crate) fn from_parts(
+        head: RequestHead,
+        app_data: Arc<Extensions>,
+        extensions: Extensions,
+        match_info: HashMap<String, String>,
+        match_pattern: Option<String>,
+    ) -> Self {
         Self {
             inner: Arc::new(HttpRequestInner {
                 head,
-                extensions: RwLock::new(Extensions::default()),
+                extensions: RwLock::new(extensions),
                 app_data,
                 match_info: RwLock::new(match_info),
-                match_pattern: RwLock::new(None),
+                match_pattern: RwLock::new(match_pattern),
             }),
         }
     }

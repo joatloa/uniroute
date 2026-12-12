@@ -190,6 +190,11 @@ pub mod middleware;
 /// The continuation passed to middleware functions.
 pub use middleware::Next;
 
+// ---------- Testing
+
+/// Utilities for exercising a [`Router`] in tests.
+pub mod test;
+
 // ---------- HTTP
 
 /// Common HTTP types used throughout Uniroute.

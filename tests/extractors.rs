@@ -1,11 +1,8 @@
-mod common;
-
-use actix_web::{http::StatusCode, test};
-use http::Method;
 use serde::Deserialize;
 use uniroute::{
-    Endpoint, Router,
+    Endpoint, Method, Router, StatusCode,
     extract::{Extension, Headers, Json, Path, Query},
+    test,
 };
 
 #[derive(Deserialize)]
@@ -25,7 +22,7 @@ struct Input {
 
 // -------------------- Request Extraction --------------------
 
-#[actix_web::test]
+#[tokio::test]
 async fn extracts_path_parameters() {
     // ----- Setup
     let router = Router::new()
@@ -36,17 +33,14 @@ async fn extracts_path_parameters() {
         )
         .unwrap();
 
-    let app = init_app!(router);
-
     // ----- Execute request
-    let response =
-        test::call_service(&app, test::TestRequest::get().uri("/users/73").to_request()).await;
+    let body = test::call_and_read_body(&router, test::TestRequest::get().uri("/users/73")).await.unwrap();
 
     // ----- Verify Response
-    assert_eq!(test::read_body(response).await.as_ref(), b"73");
+    assert_eq!(body.as_ref(), b"73");
 }
 
-#[actix_web::test]
+#[tokio::test]
 async fn invalid_path_parameter_is_handled_as_error() {
     // ----- Setup
     let router = Router::new()
@@ -58,20 +52,16 @@ async fn invalid_path_parameter_is_handled_as_error() {
         )
         .unwrap();
 
-    let app = init_app!(router);
-
     // ----- Execute request
-    let response = test::call_service(
-        &app,
-        test::TestRequest::get().uri("/users/nope").to_request(),
-    )
-    .await;
+    let response = test::call_service(&router, test::TestRequest::get().uri("/users/nope"))
+        .await
+        .unwrap();
 
     // ----- Verify Response
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 }
 
-#[actix_web::test]
+#[tokio::test]
 async fn extracts_query_parameters() {
     // ----- Setup
     let router = Router::new()
@@ -82,20 +72,14 @@ async fn extracts_query_parameters() {
         )
         .unwrap();
 
-    let app = init_app!(router);
-
     // ----- Execute request
-    let response = test::call_service(
-        &app,
-        test::TestRequest::get().uri("/search?page=4").to_request(),
-    )
-    .await;
+    let body = test::call_and_read_body(&router, test::TestRequest::get().uri("/search?page=4")).await.unwrap();
 
     // ----- Verify Response
-    assert_eq!(test::read_body(response).await.as_ref(), b"4");
+    assert_eq!(body.as_ref(), b"4");
 }
 
-#[actix_web::test]
+#[tokio::test]
 async fn invalid_query_is_an_extraction_error() {
     // ----- Setup
     let router = Router::new()
@@ -107,22 +91,16 @@ async fn invalid_query_is_an_extraction_error() {
         )
         .unwrap();
 
-    let app = init_app!(router);
-
     // ----- Execute request
-    let response = test::call_service(
-        &app,
-        test::TestRequest::get()
-            .uri("/search?page=bad")
-            .to_request(),
-    )
-    .await;
+    let response = test::call_service(&router, test::TestRequest::get().uri("/search?page=bad"))
+        .await
+        .unwrap();
 
     // ----- Verify Response
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 }
 
-#[actix_web::test]
+#[tokio::test]
 async fn extracts_headers() {
     // ----- Setup
     let router =
@@ -138,23 +116,19 @@ async fn extracts_headers() {
             ))
             .unwrap();
 
-    let app = init_app!(router);
-
     // ----- Execute request
-    let response = test::call_service(
-        &app,
+    let body = test::call_and_read_body(
+        &router,
         test::TestRequest::get()
             .uri("/")
-            .insert_header(("x-test", "present"))
-            .to_request(),
-    )
-    .await;
+            .insert_header(("x-test", "present")),
+    ).await.unwrap();
 
     // ----- Verify Response
-    assert_eq!(test::read_body(response).await.as_ref(), b"present");
+    assert_eq!(body.as_ref(), b"present");
 }
 
-#[actix_web::test]
+#[tokio::test]
 async fn extracts_json_body() {
     // ----- Setup
     let router = Router::new()
@@ -165,23 +139,19 @@ async fn extracts_json_body() {
         )
         .unwrap();
 
-    let app = init_app!(router);
-
     // ----- Execute request
-    let response = test::call_service(
-        &app,
+    let body = test::call_and_read_body(
+        &router,
         test::TestRequest::post()
             .uri("/")
-            .set_json(serde_json::json!({"name":"Ada"}))
-            .to_request(),
-    )
-    .await;
+            .set_json(serde_json::json!({"name":"Ada"})),
+    ).await.unwrap();
 
     // ----- Verify Response
-    assert_eq!(test::read_body(response).await.as_ref(), b"Ada");
+    assert_eq!(body.as_ref(), b"Ada");
 }
 
-#[actix_web::test]
+#[tokio::test]
 async fn malformed_json_is_an_extraction_error() {
     // ----- Setup
     let router = Router::new()
@@ -193,18 +163,16 @@ async fn malformed_json_is_an_extraction_error() {
         )
         .unwrap();
 
-    let app = init_app!(router);
-
     // ----- Execute request
     let response = test::call_service(
-        &app,
+        &router,
         test::TestRequest::post()
             .uri("/")
             .insert_header(("content-type", "application/json"))
-            .set_payload("{")
-            .to_request(),
+            .set_payload("{"),
     )
-    .await;
+    .await
+    .unwrap();
 
     // ----- Verify Response
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
@@ -212,7 +180,7 @@ async fn malformed_json_is_an_extraction_error() {
 
 // -------------------- Request Extensions --------------------
 
-#[actix_web::test]
+#[tokio::test]
 async fn extracts_request_extension_inserted_by_middleware() {
     // ----- Setup
     let router = Router::new()
@@ -230,16 +198,14 @@ async fn extracts_request_extension_inserted_by_middleware() {
         )
         .unwrap();
 
-    let app = init_app!(router);
-
     // ----- Execute request
-    let response = test::call_service(&app, test::TestRequest::get().uri("/").to_request()).await;
+    let body = test::call_and_read_body(&router, test::TestRequest::get().uri("/")).await.unwrap();
 
     // ----- Verify Response
-    assert_eq!(test::read_body(response).await.as_ref(), b"from-middleware");
+    assert_eq!(body.as_ref(), b"from-middleware");
 }
 
-#[actix_web::test]
+#[tokio::test]
 async fn missing_extension_is_an_extraction_error() {
     // ----- Setup
     let router = Router::new()
@@ -251,10 +217,10 @@ async fn missing_extension_is_an_extraction_error() {
         )
         .unwrap();
 
-    let app = init_app!(router);
-
     // ----- Execute request
-    let response = test::call_service(&app, test::TestRequest::get().uri("/").to_request()).await;
+    let response = test::call_service(&router, test::TestRequest::get().uri("/"))
+        .await
+        .unwrap();
 
     // ----- Verify Response
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
@@ -262,7 +228,7 @@ async fn missing_extension_is_an_extraction_error() {
 
 // -------------------- Optional and Result Extractors --------------------
 
-#[actix_web::test]
+#[tokio::test]
 async fn option_extractor_swallows_inner_extraction_failure() {
     // ----- Setup
     let router = Router::new()
@@ -275,17 +241,14 @@ async fn option_extractor_swallows_inner_extraction_failure() {
         ))
         .unwrap();
 
-    let app = init_app!(router);
-
     // ----- Execute request
-    let response =
-        test::call_service(&app, test::TestRequest::get().uri("/optional").to_request()).await;
+    let body = test::call_and_read_body(&router, test::TestRequest::get().uri("/optional")).await.unwrap();
 
     // ----- Verify Response
-    assert_eq!(test::read_body(response).await.as_ref(), b"none");
+    assert_eq!(body.as_ref(), b"none");
 }
 
-#[actix_web::test]
+#[tokio::test]
 async fn result_extractor_preserves_inner_extraction_error() {
     // ----- Setup
     let router = Router::new()
@@ -296,17 +259,9 @@ async fn result_extractor_preserves_inner_extraction_error() {
         ))
         .unwrap();
 
-    let app = init_app!(router);
-
     // ----- Execute request
-    let response = test::call_service(
-        &app,
-        test::TestRequest::get()
-            .uri("/result?page=bad")
-            .to_request(),
-    )
-    .await;
+    let body = test::call_and_read_body(&router, test::TestRequest::get().uri("/result?page=bad")).await.unwrap();
 
     // ----- Verify Response
-    assert_eq!(test::read_body(response).await.as_ref(), b"error");
+    assert_eq!(body.as_ref(), b"error");
 }

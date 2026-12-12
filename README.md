@@ -26,6 +26,10 @@ Uniroute is not intended to replace a complete web server or to hide the framewo
   - [Manual metadata](#manual-metadata)
   - [Utoipa path operations](#utoipa-path-operations)
   - [Document and reference routes](#document-and-reference-routes)
+- [Testing](#testing)
+  - [Building requests](#building-requests)
+  - [Application data and router middleware](#application-data-and-router-middleware)
+  - [Reading response bodies](#reading-response-bodies)
 - [Server adapters](#server-adapters)
   - [Actix Web](#actix-web)
   - [Axum](#axum)
@@ -69,7 +73,7 @@ Add the crate and enable the adapter used by your server. For example, an Actix 
 
 ```toml
 [dependencies]
-uniroute = { version = "0.2.5", features = ["actix"] }
+uniroute = { version = "0.2.6", features = ["actix"] }
 actix-web = "4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -79,7 +83,7 @@ For Axum:
 
 ```toml
 [dependencies]
-uniroute = { version = "0.2.5", features = ["axum"] }
+uniroute = { version = "0.2.6", features = ["axum"] }
 axum = "0.8"
 tokio = { version = "1", features = ["full"] }
 serde = { version = "1", features = ["derive"] }
@@ -90,7 +94,7 @@ For Rocket:
 
 ```toml
 [dependencies]
-uniroute = { version = "0.2.5", features = ["rocket"] }
+uniroute = { version = "0.2.6", features = ["rocket"] }
 rocket = "0.5"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -99,13 +103,13 @@ serde_json = "1"
 You can enable more than one adapter by combining feature names:
 
 ```toml
-uniroute = { version = "0.2.5", features = ["actix", "axum", "rocket"] }
+uniroute = { version = "0.2.6", features = ["actix", "axum", "rocket"] }
 ```
 
 If you only need to build a router or use Uniroute's request, extractor, and response types from another integration, omit the adapter features:
 
 ```toml
-uniroute = "0.2.5"
+uniroute = "0.2.6"
 ```
 
 Enabling an Uniroute adapter feature makes that adapter available inside Uniroute. Add the corresponding framework crate as a direct dependency when your application also imports its APIs (for example, `actix_web::App` or `axum::Router`).
@@ -623,6 +627,164 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // ...
 }
 ```
+
+## Testing
+
+The `uniroute::test` module sends requests through a `Router` without starting a server or an adapter.
+
+```rust
+use uniroute::test::{
+    TestRequest,
+    call_service,
+    read_body,
+    read_body_json,
+    call_and_read_body,
+    call_and_read_body_json,
+};
+```
+
+`call_service(&router, request)` builds the `HttpRequest` and `Payload`, attaches the application data configured on the router, and passes the request to `Router::handle`. This is the same entry point the adapters use, so router middleware, hooks, route matching, path parameters, endpoint middleware, extractors, handlers, response conversion, and error handling all run as they do in production.
+
+It returns `Result<HttpResponse, UnirouteError>`. An error is returned when the request could not be built, or when processing fails and the router has no `on_error` handler.
+
+### Building requests
+
+`TestRequest` provides `get()`, `post()`, `put()`, `patch()`, `delete()`, and `method()` for other methods. Use `uri()` for the path and query string, `insert_header()` to set a header, `append_header()` to add another value, and `extension()` to insert a request extension. Invalid headers or URIs are reported as an error by `call_service`.
+
+```rust
+let get = TestRequest::get().uri("/users/42?verbose=true");
+
+let post = TestRequest::post()
+    .uri("/users")
+    .insert_header(("x-request-id", "abc"))
+    .set_json(serde_json::json!({ "name": "Ada" }));
+```
+
+`set_json()` serializes a value and sets `Content-Type: application/json`. `set_payload()` sets the raw body.
+
+There is no `app_data()` on `TestRequest`: application data always comes from the router.
+
+### Application data and router middleware
+
+Values registered with `Router::app_data` are available to handlers and middleware called through `call_service`; do not register them again on the request. Router middleware runs before the handler, so a handler that extracts a value inserted by middleware can be tested directly.
+
+```rust
+use uniroute::{
+    Endpoint, HttpRequest, HttpResponse, Method, Next, Payload, Router, StatusCode,
+    UnirouteError,
+    extract::{Data, Extension},
+    test::{TestRequest, call_service},
+};
+
+struct Greeting(String);
+
+#[derive(Clone)]
+struct CurrentUser(String);
+
+async fn authenticate(
+    request: HttpRequest,
+    payload: Payload,
+    next: Next,
+) -> Result<HttpResponse, UnirouteError> {
+    let Some(user) = request
+        .headers()
+        .get("x-user")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned)
+    else {
+        return Ok(HttpResponse::Unauthorized().finish());
+    };
+
+    request.extensions_mut().insert(CurrentUser(user));
+
+    next.call(request, payload).await
+}
+
+async fn greet(greeting: Data<Greeting>, user: Extension<CurrentUser>) -> String {
+    format!("{}, {}!", greeting.0, user.0.0)
+}
+
+fn app() -> Router {
+    Router::new()
+        .app_data(Greeting("Hello".to_owned()))
+        .middleware(authenticate)
+        .endpoint(Endpoint::path("/greet").method(Method::GET).handler(greet))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn greets_the_authenticated_user() {
+    let response = call_service(
+        &app(),
+        TestRequest::get()
+            .uri("/greet")
+            .insert_header(("x-user", "Ada")),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn rejects_requests_without_a_user() {
+    let response = call_service(&app(), TestRequest::get().uri("/greet"))
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+```
+
+### Reading response bodies
+
+Use `call_service` when you need to inspect response metadata such as the status or headers. Use `read_body` or `read_body_json` to consume the response body.
+
+```rust
+let response = call_service(&app, TestRequest::get().uri("/users/42"))
+    .await
+    .unwrap();
+
+assert_eq!(response.status(), StatusCode::OK);
+
+let body = read_body(response).await.unwrap();
+```
+
+For JSON responses, `read_body_json` collects the body and deserializes it into a `serde_json::Value`:
+
+```rust
+let response = call_service(&app, TestRequest::get().uri("/users/42"))
+    .await
+    .unwrap();
+
+let body = read_body_json(response).await.unwrap();
+
+assert_eq!(body["id"], 42);
+```
+
+If you only need the response body and do not need to inspect its status or headers, use `call_and_read_body` or `call_and_read_body_json`. These combine the request and body-reading steps:
+
+```rust
+let body = call_and_read_body(
+    &app,
+    TestRequest::get().uri("/users/42"),
+)
+.await
+.unwrap();
+
+let json = call_and_read_body_json(
+    &app,
+    TestRequest::get().uri("/users/42"),
+)
+.await
+.unwrap();
+
+assert_eq!(json["id"], 42);
+```
+
+The body-reading helpers consume the response. If you need to assert both response metadata and its body, inspect the metadata before passing the response to `read_body` or `read_body_json`.
+
+The test runtime (here `tokio`, with its `macros` and `rt` features) is your own dev-dependency. Uniroute provides the request and response-body testing helpers, but does not provide a test runtime.
 
 ## Server adapters
 
