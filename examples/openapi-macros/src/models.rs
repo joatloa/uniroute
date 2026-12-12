@@ -1,6 +1,6 @@
 #![allow(dead_code)]
 
-use uniroute::ToSchema;
+use utoipa::ToSchema;
 
 // -------------------- Models --------------------
 

@@ -10,18 +10,11 @@ use crate::{
     router::{AppConfig, TodoStore},
 };
 
-// -------------------- Utoipa Path Types --------------------
-
-pub struct HealthPath;
-pub struct ListTodosPath;
-pub struct GetTodoPath;
-
 // -------------------- Health --------------------
 
 #[utoipa::path(
     get,
     path = "/health",
-    impl_for = HealthPath,
     operation_id = "health_check",
     tag = "Health",
     summary = "Check API health",
@@ -52,7 +45,6 @@ pub struct TodoPath {
 #[utoipa::path(
     get,
     path = "/todos/{id}",
-    impl_for = GetTodoPath,
     operation_id = "get_todo",
     tag = "Todos",
     summary = "Get a todo",
@@ -111,7 +103,6 @@ pub struct TodoQuery {
 #[utoipa::path(
     get,
     path = "/todos",
-    impl_for = ListTodosPath,
     operation_id = "list_todos",
     tag = "Todos",
     summary = "List todos",

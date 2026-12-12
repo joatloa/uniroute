@@ -66,7 +66,7 @@ pub fn create_router() -> Router {
             app_name: "Uniroute Todo API".to_string(),
             version: "0.1.0".to_string(),
         })
-        .app_data(|| TodoStore {
+        .app_data(TodoStore {
             todos: vec![
                 models::Todo {
                     id: 1,

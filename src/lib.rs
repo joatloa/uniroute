@@ -171,15 +171,11 @@ pub use openapi::{OpenApiConfig, OpenApiError};
 pub use utoipa::openapi as utoipa_openapi;
 
 /// Commonly used OpenAPI types.
-pub use utoipa::{
-    OpenApi, ToSchema,
-    openapi::{
-        Components, ExternalDocs, OpenApi as OpenApiDocument, OpenApiVersion, Required, Schema,
-        Server, Tag,
-        path::{Parameter as OpenApiParameter, ParameterIn},
-        security::{SecurityRequirement, SecurityScheme},
-    },
-    path,
+pub use utoipa::openapi::{
+    Components, ExternalDocs, OpenApi as OpenApiDocument, OpenApiVersion, Required, Schema, Server,
+    Tag,
+    path::{Parameter as OpenApiParameter, ParameterIn},
+    security::{SecurityRequirement, SecurityScheme},
 };
 
 // ---------- Middleware

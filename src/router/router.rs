@@ -807,7 +807,8 @@ impl Router {
     /// # Example
     ///
     /// ```
-    /// use uniroute::{OpenApi, Router};
+    /// use uniroute::{Router};
+    /// use utoipa::{OpenApi};
     ///
     /// #[derive(OpenApi)]
     /// #[openapi()]

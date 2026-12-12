@@ -1,4 +1,5 @@
-use uniroute::{Endpoint, Method, OpenApi, Router};
+use uniroute::{Endpoint, Router};
+use utoipa::OpenApi;
 
 use crate::{handlers, middleware, models::Todo, openapi::ApiDoc};
 
@@ -25,7 +26,7 @@ pub fn create_router() -> Router {
             app_name: "Uniroute Todo API".to_string(),
             version: "0.1.0".to_string(),
         })
-        .app_data(|| TodoStore {
+        .app_data(TodoStore {
             todos: vec![
                 Todo {
                     id: 1,
@@ -49,20 +50,13 @@ pub fn create_router() -> Router {
         .middleware(middleware::response_header)
         // ----- Endpoints
         .endpoints(vec![
-            Endpoint::path("/health")
-                .method(Method::GET)
-                .handler(handlers::health)
-                .utoipa_path::<handlers::HealthPath>(),
-            Endpoint::path("/todos")
-                .method(Method::GET)
-                .middleware(middleware::api_key)
-                .handler(handlers::list_todos)
-                .utoipa_path::<handlers::ListTodosPath>(),
-            Endpoint::path("/todos/{id}")
-                .method(Method::GET)
-                .middleware(middleware::api_key)
-                .handler(handlers::get_todo)
-                .utoipa_path::<handlers::GetTodoPath>(),
+            Endpoint::handler_with_utoipa::<handlers::__path_health, _, _, _>(handlers::health),
+            Endpoint::handler_with_utoipa::<handlers::__path_list_todos, _, _, _>(
+                handlers::list_todos,
+            )
+            .middleware(middleware::api_key),
+            Endpoint::handler_with_utoipa::<handlers::__path_get_todo, _, _, _>(handlers::get_todo)
+                .middleware(middleware::api_key),
         ])
         .expect("Failed to register endpoints")
 }
