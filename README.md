@@ -73,7 +73,7 @@ Add the crate and enable the adapter used by your server. For example, an Actix 
 
 ```toml
 [dependencies]
-uniroute = { version = "0.2.7", features = ["actix"] }
+uniroute = { version = "0.2.8", features = ["actix"] }
 actix-web = "4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -83,7 +83,7 @@ For Axum:
 
 ```toml
 [dependencies]
-uniroute = { version = "0.2.7", features = ["axum"] }
+uniroute = { version = "0.2.8", features = ["axum"] }
 axum = "0.8"
 tokio = { version = "1", features = ["full"] }
 serde = { version = "1", features = ["derive"] }
@@ -94,7 +94,7 @@ For Rocket:
 
 ```toml
 [dependencies]
-uniroute = { version = "0.2.7", features = ["rocket"] }
+uniroute = { version = "0.2.8", features = ["rocket"] }
 rocket = "0.5"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -103,13 +103,13 @@ serde_json = "1"
 You can enable more than one adapter by combining feature names:
 
 ```toml
-uniroute = { version = "0.2.7", features = ["actix", "axum", "rocket"] }
+uniroute = { version = "0.2.8", features = ["actix", "axum", "rocket"] }
 ```
 
 If you only need to build a router or use Uniroute's request, extractor, and response types from another integration, omit the adapter features:
 
 ```toml
-uniroute = "0.2.7"
+uniroute = "0.2.8"
 ```
 
 Enabling an Uniroute adapter feature makes that adapter available inside Uniroute. Add the corresponding framework crate as a direct dependency when your application also imports its APIs (for example, `actix_web::App` or `axum::Router`).
