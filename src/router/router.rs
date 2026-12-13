@@ -853,4 +853,27 @@ impl Router {
 
         self
     }
+
+    /// Retrieves registered application data by type.
+    ///
+    /// Returns a reference to the value registered with [`Router::app_data`],
+    /// or `None` if no value of the requested type has been registered.
+    ///
+    /// The returned reference is tied to the router's borrow and does not
+    /// clone the stored value.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use uniroute::Router;
+    ///
+    /// let router = Router::new()
+    ///     .app_data(String::from("application state"));
+    ///
+    /// let state = router.get_app_data::<String>().unwrap();
+    /// assert_eq!(state, "application state");
+    /// ```
+    pub fn get_app_data<T: Send + Sync + 'static>(&self) -> Option<&T> {
+        self.inner.app_data.get::<T>()
+    }
 }
