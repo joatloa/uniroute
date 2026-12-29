@@ -30,6 +30,7 @@
 - `HttpRequest::route_pattern`: the registered pattern of the path, which router middleware can already read.
 - Axum: the peer address, which `axum_adapter::serve` now provides.
 - `Router::nest` and `Router::merge`.
+- `Endpoint::path_pattern` and `Endpoint::allowed_methods`, to inspect an endpoint before it is registered.
 - `Router::add_endpoint`, `add_endpoints`, `add_middleware` and `add_app_data`, for borrowed routers.
 - `Router::openapi_script`, to host the reference page's script yourself.
 - `PayloadTooLarge` and `UnirouteError::downcast_ref`.

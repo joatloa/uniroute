@@ -137,6 +137,38 @@ impl Endpoint {
         self
     }
 
+    // -------------------- Accessors --------------------
+
+    /// Returns the path pattern, including every prefix and suffix added so far.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use uniroute::Endpoint;
+    ///
+    /// let endpoint = Endpoint::path("/users/{id}").path_prefix("/api");
+    ///
+    /// assert_eq!(endpoint.path_pattern(), "/api/users/{id}");
+    /// ```
+    pub fn path_pattern(&self) -> &str {
+        &self.path
+    }
+
+    /// Returns the HTTP methods that the endpoint answers.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use uniroute::{Endpoint, Method};
+    ///
+    /// let endpoint = Endpoint::path("/users").methods([Method::GET, Method::POST]);
+    ///
+    /// assert_eq!(endpoint.allowed_methods(), [Method::GET, Method::POST]);
+    /// ```
+    pub fn allowed_methods(&self) -> &[Method] {
+        &self.options.methods
+    }
+
     // -------------------- Handler --------------------
 
     /// Sets the handler that will process requests matching this endpoint.
