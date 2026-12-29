@@ -17,10 +17,10 @@
 //!
 //! # Modules
 //!
-//! - [`builder`] contains the response builder and status shortcuts.
-//! - [`response`] contains the `HttpResponse` wrapper.
-//! - [`to_response`] contains the `ToResponse` conversion trait.
-//! - [`cookie`] re-exports cookie-related types.
+//! - `builder` contains the response builder and status shortcuts.
+//! - `response` contains the `HttpResponse` wrapper.
+//! - `to_response` contains the `ToResponse` conversion trait.
+//! - `cookie` re-exports cookie-related types.
 //!
 //! # Examples
 //!
@@ -68,39 +68,23 @@
 //! and [`streaming`](HttpResponseBuilder::streaming) preserve the concrete
 //! body type supplied by the caller.
 
-// ---------- Cookie
-
-/// Cookie types and utilities re-exported from the `cookie` crate.
-mod cookie;
-
-/// A cookie that can be added to an HTTP response.
-pub use cookie::{Cookie, CookieDuration, SameSite};
-
-// ---------- Builder
-
-/// Response builder and status-specific builder shortcuts.
 mod builder;
+mod cookie;
+mod response;
+mod to_response;
+
+// ---------- Public
 
 /// A chainable builder for configuring HTTP responses.
 ///
 /// The builder is created using status shortcuts on [`HttpResponse`].
 pub use builder::HttpResponseBuilder;
-
-// ---------- Response
-
-/// Uniroute's HTTP response wrapper and body access API.
-mod response;
-
+/// A cookie that can be added to an HTTP response.
+pub use cookie::{Cookie, CookieDuration, SameSite};
 /// An HTTP response wrapper around [`http::Response`].
 ///
 /// The generic parameter represents the response body type and defaults
 /// to [`BoxBody`](crate::types::BoxBody).
 pub use response::HttpResponse;
-
-// ---------- To Response
-
-/// Conversion of handler return values into HTTP responses.
-mod to_response;
-
 /// Converts handler return values into [`HttpResponse`] values.
 pub use to_response::ToResponse;

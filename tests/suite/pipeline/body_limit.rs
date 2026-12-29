@@ -4,11 +4,14 @@ use std::sync::{
 };
 
 use bytes::Bytes;
+use http_body::Body;
 use http_body_util::{BodyExt, StreamBody};
 use uniroute::{
     Endpoint, HttpRequest, Method, OnRequest, Payload, PayloadTooLarge, Router, StatusCode,
     UnirouteError, extract::Json, test,
 };
+
+use crate::common::TakePayload;
 
 // -------------------- Helpers --------------------
 
@@ -153,21 +156,36 @@ async fn chunks_read(content_length: Option<&'static str>) -> usize {
     produced.load(Ordering::Relaxed)
 }
 
-struct TakePayload(Payload);
-
-impl uniroute::extract::Extract for TakePayload {
-    type Error = UnirouteError;
-    type Future = std::future::Ready<Result<Self, UnirouteError>>;
-
-    fn extract(_: &HttpRequest, payload: &mut Payload) -> Self::Future {
-        let empty = http_body_util::Empty::<Bytes>::new().map_err(|never| match never {});
-        std::future::ready(Ok(Self(std::mem::replace(payload, Box::pin(empty)))))
-    }
-}
-
 #[tokio::test]
 async fn reading_stops_at_the_limit() {
     assert_eq!(chunks_read(None).await, 3);
     // A declared length is rejected before anything is read.
     assert_eq!(chunks_read(Some("30")).await, 0);
+}
+
+#[tokio::test]
+async fn a_failed_body_ends() {
+    // ----- Setup
+    let router = Router::new()
+        .body_limit(3)
+        .endpoint(Endpoint::path("/").method(Method::POST).handler(
+            |TakePayload(mut body): TakePayload| async move {
+                assert_eq!(body.size_hint().exact(), Some(4));
+                assert!(!body.is_end_stream());
+
+                let error = body.frame().await.unwrap().unwrap_err();
+                assert!(error.downcast_ref::<PayloadTooLarge>().is_some());
+                assert!(body.is_end_stream());
+                assert!(body.frame().await.is_none());
+                "checked"
+            },
+        ))
+        .unwrap();
+
+    // ----- Execute Request
+    let request = test::TestRequest::post().set_payload("four");
+    let body = test::call_and_read_body(&router, request).await;
+
+    // ----- Verify Response
+    assert_eq!(body.unwrap(), "checked");
 }

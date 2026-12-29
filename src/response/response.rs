@@ -1,3 +1,5 @@
+//! Uniroute's HTTP response wrapper and body access API.
+
 use bytes::Bytes;
 use http::{
     HeaderMap, HeaderValue, Response, StatusCode, Version, header::SET_COOKIE, response::Parts,

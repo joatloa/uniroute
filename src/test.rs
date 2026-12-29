@@ -56,8 +56,7 @@ use crate::{
 /// as part of [`HttpRequest`].
 ///
 /// Invalid headers, URIs, or JSON values do not panic. The first error is
-/// stored and returned by [`to_request`](Self::to_request) or
-/// [`call_service`].
+/// stored and returned by [`call_service`].
 ///
 /// # Example
 ///

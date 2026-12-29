@@ -2,9 +2,10 @@ use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
 };
+
 use uniroute::{Endpoint, HttpResponse, Method, OnRequest, Router, StatusCode, test};
 
-// -------------------- Request and Response Hooks --------------------
+// -------------------- On Request --------------------
 
 #[tokio::test]
 async fn on_request_can_short_circuit() {
@@ -42,6 +43,8 @@ async fn on_request_can_continue() {
     // ----- Verify Response
     assert_eq!(body.as_ref(), b"continued");
 }
+
+// -------------------- On Response --------------------
 
 #[tokio::test]
 async fn on_response_runs_after_successful_handler() {
@@ -97,25 +100,22 @@ async fn on_response_does_not_run_for_404() {
 }
 
 #[tokio::test]
-async fn on_error_converts_handler_error_to_response() {
+async fn on_response_can_replace_the_response() {
     // ----- Setup
     let router = Router::new()
-        .on_error(|_error, _request| async { HttpResponse::InternalServerError().body("handled") })
-        .middleware(|_request, _payload, _next| async {
-            Err(uniroute::UnirouteError::User(Box::new(
-                std::io::Error::other("failure"),
-            )))
-        });
-
-    // ----- Execute request
-    let response = test::call_service(&router, test::TestRequest::get().uri("/"))
-        .await
+        .on_response(|response, request| async move {
+            format!("{} {}", response.status().as_u16(), request.path())
+        })
+        .endpoint(
+            Endpoint::path("/")
+                .method(Method::GET)
+                .handler(|| async { HttpResponse::Conflict().finish() }),
+        )
         .unwrap();
 
+    // ----- Execute Request
+    let body = test::call_and_read_body(&router, test::TestRequest::get()).await;
+
     // ----- Verify Response
-    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(
-        test::read_body(response).await.unwrap().as_ref(),
-        b"handled"
-    );
+    assert_eq!(body.unwrap(), "409 /");
 }

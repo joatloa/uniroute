@@ -65,11 +65,11 @@ Choose a framework directly when you want its full ecosystem and do not need a s
 - **Response conversion:** return strings, bytes, `HttpResponse`, `http::Response`, `Option`, or `Result` values from handlers.
 - **Shared state:** register `Send + Sync + 'static` application values and access them through `Data<T>`.
 - **OpenAPI:** combine manual endpoint metadata, Utoipa path operations, and an imported Utoipa document.
-- **Adapters:** integrate with Actix Web 4, Axum 0.8, or Rocket 0.5.
+- **Adapters:** integrate with Actix Web 4, Axum 0.8, or Rocket 0.5.4+.
 
 ## Installation
 
-Uniroute uses Rust 2024 edition and requires Rust 1.85 or newer. The adapter features are optional; the default feature set is empty.
+Uniroute uses Rust 2024 edition and requires Rust 1.100 or newer. The adapter features are optional; the default feature set is empty.
 
 Add the crate and enable the adapter used by your server. For example, an Actix application:
 
@@ -610,7 +610,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-For a path such as `/users/{id}`, include a documented `Parameter` with `ParameterIn::Path` and the same parameter name. Uniroute validates that each route template parameter is represented in the OpenAPI operation. `Content::schema` is optional; when you need reusable or fully described schemas, use Utoipa types or macro integration.
+For a path such as `/users/{id}`, include a documented `Parameter` with `ParameterIn::Path` and the same parameter name. Uniroute validates that each route template parameter is represented in the OpenAPI operation. A catch-all parameter such as `{*path}` is documented as `path`. `Content::schema` is optional; when you need reusable or fully described schemas, use Utoipa types or macro integration.
 
 ### Utoipa path operations
 
@@ -977,7 +977,7 @@ async fn main() -> Result<(), rocket::Error> {
 }
 ```
 
-Rocket's request version is represented as HTTP/1.1 by this adapter. Request bodies are read using Rocket's configured `limits.bytes` limit; reading a larger body fails like it does for the [body limit](#request-body-limit). When converting responses, hop-by-hop headers, `Content-Length` (because the body is streamed), and header values that are not valid UTF-8 are omitted. The response body is streamed to Rocket through a Tokio duplex stream; a body-stream error stops copying and cannot be turned into a new HTTP status after streaming begins.
+Rocket's request version is represented as HTTP/1.1 by this adapter. Request bodies are read using Rocket's configured `limits.bytes` limit; reading a larger body fails like it does for the [body limit](#request-body-limit). When converting responses, hop-by-hop headers, `Content-Length` (because the body is streamed), and header values that are not valid UTF-8 are omitted. The response body is streamed; an error in it aborts the response, since the status has already been sent. This needs Rocket 0.5.4 or newer.
 
 ### Combining adapters
 

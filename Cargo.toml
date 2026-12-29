@@ -2,7 +2,7 @@
 name = "uniroute"
 version = "0.3.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.100"
 
 description = "A lightweight, backend-independent HTTP routing and handler framework for Rust."
 documentation = "https://docs.rs/uniroute"
@@ -42,6 +42,7 @@ http = "1"
 http-body = "1.1.0"
 http-body-util = "0.1.5"
 cookie = { version = "0.18", features = ["percent-encode"] }
+percent-encoding = "2"
 bytes = "1"
 
 # Serialization
@@ -66,14 +67,14 @@ utoipa = "6.0.0"
 # HTTP server adapters
 actix-web = { version = "4", optional = true }
 axum = { version = "0.8", optional = true }
-rocket = { version = "0.5", optional = true }
+rocket = { version = "0.5.4", optional = true }
 
 # Axum and Rocket adapter runtime
-tokio = { version = "1", features = ["macros", "net", "rt", "sync", "io-util"], optional = true }
+tokio = { version = "1", features = ["macros", "net", "rt", "sync"], optional = true }
 
 [dev-dependencies]
 criterion = { version = "0.5", features = ["async_tokio"] }
-tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread"] }
 futures-util = "0.3.34"
 tower = { version = "0.5", features = ["util"] }
 reqwest = { version = "0.13.5", features = ["json"] }
@@ -94,56 +95,9 @@ harness = false
 required-features = ["actix", "axum", "rocket"]
 
 [[test]]
-name = "router"
-path = "tests/router.rs"
+name = "suite"
+path = "tests/suite/main.rs"
 
 [[test]]
-name = "body_limit"
-path = "tests/body_limit.rs"
-
-[[test]]
-name = "handlers"
-path = "tests/handlers.rs"
-
-[[test]]
-name = "extractors"
-path = "tests/extractors.rs"
-
-[[test]]
-name = "middleware"
-path = "tests/middleware.rs"
-
-[[test]]
-name = "hooks"
-path = "tests/hooks.rs"
-
-[[test]]
-name = "app_data"
-path = "tests/app_data.rs"
-
-[[test]]
-name = "actix_adapter"
-path = "tests/adapters/actix.rs"
-required-features = ["actix"]
-
-[[test]]
-name = "axum_adapter"
-path = "tests/adapters/axum.rs"
-required-features = ["axum"]
-
-[[test]]
-name = "rocket_adapter"
-path = "tests/adapters/rocket.rs"
-required-features = ["rocket"]
-
-[[test]]
-name = "testing"
-path = "tests/testing.rs"
-
-[[test]]
-name = "responses"
-path = "tests/responses.rs"
-
-[[test]]
-name = "openapi"
-path = "tests/openapi.rs"
+name = "adapters"
+path = "tests/adapters/main.rs"

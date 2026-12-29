@@ -1,96 +1,51 @@
-#[path = "common.rs"]
-mod common;
-
 use axum::Router as AxumRouter;
-use http::Method;
-use uniroute::{Endpoint, Router, adapters::axum_adapter, extract::Json};
+use tokio::{net::TcpListener, task::JoinHandle};
+use uniroute::{Router, adapters::axum_adapter};
 
-// -------------------- Axum Adapter --------------------
+use crate::support::{router, url};
 
-#[tokio::test]
-async fn axum_adapter_translates_request_and_response() {
-    // ----- Setup
-    let router = Router::new()
-        .endpoint(
-            Endpoint::path("/adapter")
-                .method(Method::GET)
-                .handler(|| async { "adapter works" }),
-        )
-        .unwrap();
+// -------------------- Server --------------------
 
-    let app = AxumRouter::new().fallback(axum_adapter::handler);
-
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-
-    let address = listener.local_addr().unwrap();
-
-    // ----- Start Server
-    let server = tokio::spawn(async move {
-        axum_adapter::serve(listener, app, router).await.unwrap();
-    });
-
-    // ----- Execute Request
-    let response = reqwest::get(format!("http://{address}/adapter"))
-        .await
-        .unwrap();
-
-    let status = response.status();
-    let body = response.bytes().await.unwrap();
-
-    // ----- Verify Response
-    assert_eq!(status, reqwest::StatusCode::OK);
-    assert_eq!(body.as_ref(), b"adapter works");
-
-    server.abort();
+struct Server {
+    port: u16,
+    task: JoinHandle<()>,
 }
 
-#[tokio::test]
-async fn axum_adapter_preserves_request_payload() {
-    // ----- Setup
-    let router = Router::new()
-        .endpoint(
-            Endpoint::path("/echo")
-                .method(Method::POST)
-                .handler(|body: Json<serde_json::Value>| async move { body.to_string() }),
-        )
-        .unwrap();
-
-    let app = AxumRouter::new().fallback(axum_adapter::handler);
-
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-
-    let address = listener.local_addr().unwrap();
-
-    // ----- Start Server
-    let server = tokio::spawn(async move {
-        axum_adapter::serve(listener, app, router).await.unwrap();
-    });
-
-    // ----- Execute Request
-    let response = reqwest::Client::new()
-        .post(format!("http://{address}/echo"))
-        .json(&serde_json::json!({"value": 5}))
-        .send()
-        .await
-        .unwrap();
-
-    let status = response.status();
-    let body = response.bytes().await.unwrap();
-
-    // ----- Verify Response
-    assert_eq!(status, reqwest::StatusCode::OK);
-    assert_eq!(body.as_ref(), br#"{"value":5}"#);
-
-    server.abort();
+impl Server {
+    async fn stop(self) {
+        self.task.abort();
+    }
 }
 
-#[tokio::test]
-async fn axum_adapter_works_over_a_connection() {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+async fn start(router: Router) -> Server {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let app = AxumRouter::new().fallback(axum_adapter::handler);
-    let server = tokio::spawn(axum_adapter::serve(listener, app, common::router()));
+    let task = tokio::spawn(async move {
+        axum_adapter::serve(listener, app, router).await.unwrap();
+    });
 
-    common::check(port, 3_000_000).await;
-    server.abort();
+    Server { port, task }
+}
+
+// -------------------- Tests --------------------
+
+adapter_tests!(3_000_000);
+
+#[tokio::test]
+async fn own_routes_come_before_the_fallback() {
+    // ----- Setup
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let app = AxumRouter::new()
+        .route("/created", axum::routing::get(|| async { "own" }))
+        .fallback(axum_adapter::handler);
+    let task = tokio::spawn(axum_adapter::serve(listener, app, router()));
+
+    // ----- Verify Responses
+    for (path, expected) in [("/created", "own"), ("/tags", "")] {
+        let response = reqwest::get(url(port, path)).await.unwrap();
+        assert_eq!(response.text().await.unwrap(), expected);
+    }
+    task.abort();
 }

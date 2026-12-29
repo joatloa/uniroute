@@ -11,6 +11,17 @@
 - Actix: request bodies are no longer buffered before the router runs. Errors while reading them now reach `on_error`.
 - Rocket: a body above Rocket's own `limits.bytes` is reported as too large. It used to be cut off silently.
 - The API reference page loads a fixed version of Scalar and verifies its hash.
+- **Rust 1.100 or newer is required.** The Rocket adapter requires Rocket 0.5.4 or newer.
+- Actix: an error without an `on_error` handler becomes an empty `500` response, like in the other adapters. Its text used to be sent to the client.
+- Rocket: a response whose body fails is aborted. The client used to receive the part before the failure as if it were complete.
+- OpenAPI: a catch-all parameter such as `{*path}` is documented as `path`, and the path as `/files/{path}`. It had to be named `*path` before. Documenting the same method for `/files/{path}` and `/files/{*path}` is now a duplicate operation. Escaped braces no longer count as a parameter.
+- **Path parameters are percent-decoded.** `/users/ada%20l` captures `ada l` instead of `ada%20l`, in `HttpRequest::param`, `HttpRequest::match_info` and `extract::Path`. A decoded value can contain a `/`. Remove your own decoding, if any.
+- `HttpResponseBuilder::json` keeps a content type that was set before, such as `application/problem+json`.
+- `HttpRequest::host` includes the port of an absolute URI, as it already did for the `Host` header.
+
+### Removed
+
+- **Breaking:** `RouteError::UtoipaPathMismatch`, which could never be returned.
 
 ### Added
 

@@ -1,5 +1,7 @@
 //! Actix Web integration.
 //!
+//! Enable the `actix` Cargo feature to use this module.
+//!
 //! This adapter forwards requests handled by Actix to a [`Router`] and
 //! converts the resulting Uniroute responses back into Actix responses.
 //!
@@ -27,7 +29,8 @@ use std::{
 
 use actix_web::{
     HttpRequest as ActixHttpRequest, HttpResponse as ActixHttpResponse,
-    error::ErrorInternalServerError, web,
+    error::{ErrorInternalServerError, InternalError},
+    web,
 };
 use bytes::Bytes;
 use futures_util::{StreamExt, stream};
@@ -191,6 +194,15 @@ fn into_actix_response(
     })))
 }
 
+// -------------------- Errors --------------------
+
+/// Answers with an empty `500 Internal Server Error`.
+///
+/// Actix middleware can still log the error, but the client does not see it.
+fn internal_error(error: UnirouteError) -> actix_web::Error {
+    InternalError::from_response(error, ActixHttpResponse::InternalServerError().finish()).into()
+}
+
 // -------------------- Actix Handler --------------------
 
 /// Handles an incoming Actix request using a Uniroute router.
@@ -208,6 +220,9 @@ fn into_actix_response(
 /// If Uniroute does not match the request, the handler returns an Actix
 /// `404 Not Found` response. A matched path with an unsupported method is
 /// returned as `405 Method Not Allowed` by the Uniroute router.
+///
+/// An error that the router does not handle becomes an empty
+/// `500 Internal Server Error` response.
 ///
 /// Actix's native routes are evaluated before its default service, so this
 /// adapter normally receives only requests not handled by a native route.
@@ -242,7 +257,7 @@ pub async fn handler(
     request: ActixHttpRequest,
     payload: web::Payload,
 ) -> actix_web::Result<ActixHttpResponse> {
-    let head = request_head(&request).map_err(ErrorInternalServerError)?;
+    let head = request_head(&request).map_err(internal_error)?;
     let is_head = head.method == http::Method::HEAD;
     let mut extensions = Extensions::new();
     extensions.insert(connection_info(&request));
@@ -256,10 +271,33 @@ pub async fn handler(
         response.as_mut().poll(cx)
     })
     .await
-    .map_err(ErrorInternalServerError)?;
+    .map_err(internal_error)?;
 
     match response {
         Some(response) => into_actix_response(response, is_head, pump),
         None => Ok(ActixHttpResponse::NotFound().finish()),
+    }
+}
+
+// -------------------- Tests --------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn versions_are_converted() {
+        use actix_web::http::Version as Actix;
+
+        for (version, expected) in [
+            (Actix::HTTP_09, http::Version::HTTP_09),
+            (Actix::HTTP_10, http::Version::HTTP_10),
+            (Actix::HTTP_11, http::Version::HTTP_11),
+            (Actix::HTTP_2, http::Version::HTTP_2),
+            // Actix does not serve it.
+            (Actix::HTTP_3, http::Version::HTTP_11),
+        ] {
+            assert_eq!(from_actix_version(version), expected);
+        }
     }
 }

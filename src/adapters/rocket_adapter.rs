@@ -1,5 +1,7 @@
 //! Rocket integration.
 //!
+//! Enable the `rocket` Cargo feature to use this module.
+//!
 //! This adapter mounts Uniroute as a low-priority fallback for incoming
 //! requests. Native Rocket routes retain precedence, while requests not
 //! matched by those routes are forwarded to a Uniroute [`Router`].
@@ -15,42 +17,42 @@
 //!
 //! # Response body handling
 //!
-//! Uniroute response bodies are copied into a Tokio duplex stream. Rocket
-//! consumes the read half as its streamed response body, while a spawned
-//! task writes body data into the other half. Hop-by-hop headers,
+//! Rocket streams the Uniroute response body. Hop-by-hop headers,
 //! `Content-Length` (the body is streamed), and header values that cannot be
-//! represented as UTF-8 strings are omitted during conversion. If the
-//! Uniroute body stream fails, copying stops; the adapter cannot replace the
-//! response with a new status after streaming has begun.
+//! represented as UTF-8 strings are omitted during conversion. If the body
+//! fails, Rocket aborts the response, so that the client does not mistake it
+//! for a complete one.
 
-use std::net::SocketAddr;
+use std::{
+    io,
+    net::SocketAddr,
+    pin::Pin,
+    task::{Context, Poll, ready},
+};
 
-use futures_util::{StreamExt, stream};
+use bytes::Bytes;
+use futures_util::stream;
 use http::{
     HeaderName, HeaderValue, Method,
     header::{CONNECTION, CONTENT_LENGTH, TE, TRAILER, TRANSFER_ENCODING, UPGRADE},
     uri::Scheme,
 };
 use http_body::Frame;
-use http_body_util::{BodyExt, StreamBody};
+use http_body_util::StreamBody;
 use rocket::{
     Build, Data, Ignite, Request, Rocket,
     data::Limits,
     http::{Method as RocketMethod, Status},
     route::{Handler, Outcome, Route},
 };
-use tokio::io::{AsyncWriteExt, DuplexStream};
+use tokio::io::{AsyncRead, ReadBuf};
 
 use crate::{
-    ConnectionInfo, Extensions, HttpRequest, PayloadTooLarge, Router, error::UnirouteError,
-    request::RequestHead, types::Payload,
+    ConnectionInfo, Extensions, HttpRequest, PayloadTooLarge, Router,
+    error::UnirouteError,
+    request::RequestHead,
+    types::{BoxBody, Payload},
 };
-
-/// Capacity of the Tokio duplex buffer used to stream response bodies.
-///
-/// The writer task waits when the buffer is full, allowing Rocket to
-/// consume the response body concurrently.
-const RESPONSE_BUFFER_SIZE: usize = 64 * 1024;
 
 // -------------------- Server --------------------
 
@@ -150,14 +152,8 @@ impl RocketHandler {
             Err(_) => return Outcome::Error(Status::InternalServerError),
         };
 
-        // ----- Response Body
-        let (parts, body) = response.into_http_parts();
-
-        let (reader, writer) = tokio::io::duplex(RESPONSE_BUFFER_SIZE);
-
-        tokio::spawn(pump_response_body(body, writer));
-
         // ----- Rocket Response
+        let (parts, body) = response.into_http_parts();
         let mut builder = rocket::Response::build();
         builder.status(Status::new(parts.status.as_u16()));
 
@@ -171,7 +167,10 @@ impl RocketHandler {
             }
         }
 
-        builder.streamed_body(reader);
+        builder.streamed_body(BodyReader {
+            body,
+            chunk: Bytes::new(),
+        });
 
         Outcome::Success(builder.finalize())
     }
@@ -272,23 +271,35 @@ fn connection_info(request: &Request<'_>) -> ConnectionInfo {
 
 // -------------------- Response Body --------------------
 
-/// Copies a Uniroute response body into the write half of a duplex stream.
-///
-/// The stream is consumed frame by frame. If the body produces an error
-/// or the reader side is closed, copying stops. Body errors are not surfaced
-/// as a new HTTP response because Rocket's response has already been
-/// constructed for streaming.
-async fn pump_response_body(body: crate::types::BoxBody, mut writer: DuplexStream) {
-    let mut body = body.into_data_stream();
+/// Lets Rocket read a Uniroute response body, including its errors.
+struct BodyReader {
+    body: BoxBody,
 
-    while let Some(frame) = body.next().await {
-        let Ok(data) = frame else {
-            break;
-        };
+    /// What is left of the last chunk.
+    chunk: Bytes,
+}
 
-        if writer.write_all(&data).await.is_err() {
-            break;
+impl AsyncRead for BodyReader {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buffer: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        // ----- Next chunk
+        // Reading nothing means the end, so empty chunks and trailers are skipped.
+        while self.chunk.is_empty() {
+            match ready!(self.body.as_mut().poll_frame(cx)) {
+                Some(Ok(frame)) => self.chunk = frame.into_data().unwrap_or_default(),
+                Some(Err(error)) => return Poll::Ready(Err(io::Error::other(error))),
+                None => return Poll::Ready(Ok(())),
+            }
         }
+
+        // ----- Copy chunk
+        let length = self.chunk.len().min(buffer.remaining());
+        buffer.put_slice(&self.chunk.split_to(length));
+
+        Poll::Ready(Ok(()))
     }
 }
 

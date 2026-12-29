@@ -89,89 +89,51 @@
 //! The [`OpenApiConfig`] type configures the generated document and its
 //! built-in reference and JSON routes.
 
+pub mod adapters;
+pub mod endpoint;
+pub mod error;
+pub mod extract;
+pub mod handler;
+pub mod header;
+pub mod middleware;
+pub mod openapi;
+pub mod request;
+pub mod response;
+pub mod router;
+pub mod test;
+pub mod types;
+
 pub(crate) mod body_limit;
 pub(crate) mod utils;
 
-// ---------- Adapters
+// ---------- Uniroute Re-exportrs
 
-/// Integrations with external HTTP server frameworks.
-pub mod adapters;
-
-// ---------- Extractors
-
-/// Types that extract typed values from incoming requests.
-pub mod extract;
-
-// ---------- Handlers
-
-/// Handler traits and the machinery used to invoke asynchronous handlers.
-pub mod handler;
-
+/// Types used to define and configure endpoints.
+pub use endpoint::{Endpoint, EndpointOptions};
+/// Common error types and aliases.
+pub use error::{BoxError, PayloadTooLarge, Result, UnirouteError};
 /// Trait implemented by supported asynchronous handler functions.
 pub use handler::Handler;
-
-// ---------- Requests
-
-/// Incoming HTTP request types.
-pub mod request;
-
+/// The continuation passed to middleware functions.
+pub use middleware::Next;
+/// OpenAPI metadata, configuration, and generation errors.
+pub use openapi::{Content, OpenApiConfig, OpenApiError, OpenApiMetadata, RequestBody, Response};
 /// Framework-independent representation of an incoming HTTP request and its
 /// connection.
 pub use request::{ConnectionInfo, HttpRequest, RequestHead};
-
-// ---------- Responses
-
-/// HTTP response types and response conversion utilities.
-pub mod response;
-
 /// Commonly used response types and conversion traits.
 pub use response::{
     Cookie, CookieDuration, HttpResponse, HttpResponseBuilder, SameSite, ToResponse,
 };
-
-// ---------- Endpoints
-
-/// Endpoint definitions and route configuration.
-pub mod endpoint;
-
-/// Types used to define and configure endpoints.
-pub use endpoint::{Content, Endpoint, EndpointOptions, OpenApiMetadata, RequestBody, Response};
-
-// ---------- Router
-
-/// Route registration and request dispatch.
-pub mod router;
-
 /// Router types and route registration errors.
 pub use router::{RouteError, Router};
-
-// ---------- Types
-
-/// Shared framework types used across requests, responses, and handlers.
-pub mod types;
-
 /// Commonly used framework types.
 pub use types::{EitherBody, Extensions, OnRequest, Payload};
 
-// ---------- Errors
-
-/// Error types used throughout Uniroute.
-pub mod error;
-
-/// Common error types and aliases.
-pub use error::{BoxError, PayloadTooLarge, Result, UnirouteError};
-
-// ---------- OpenAPI
-
-/// OpenAPI document configuration, validation, and generation errors.
-pub mod openapi;
-
-/// OpenAPI document configuration and generation errors.
-pub use openapi::{OpenApiConfig, OpenApiError};
+// ---------- External Re-exportrs
 
 /// Re-exports Utoipa's OpenAPI types.
 pub use utoipa::openapi as utoipa_openapi;
-
 /// Commonly used OpenAPI types.
 pub use utoipa::openapi::{
     Components, ExternalDocs, OpenApi as OpenApiDocument, OpenApiVersion, Required, Schema, Server,
@@ -180,25 +142,5 @@ pub use utoipa::openapi::{
     security::{SecurityRequirement, SecurityScheme},
 };
 
-// ---------- Middleware
-
-/// Middleware types and request pipeline continuation.
-pub mod middleware;
-
-/// The continuation passed to middleware functions.
-pub use middleware::Next;
-
-// ---------- Testing
-
-/// Utilities for exercising a [`Router`] in tests.
-pub mod test;
-
-// ---------- HTTP
-
 /// Common HTTP types used throughout Uniroute.
 pub use http::{HeaderMap, Method, StatusCode, Uri, Version};
-
-// ---------- Header
-
-/// Header traits and types.
-pub mod header;

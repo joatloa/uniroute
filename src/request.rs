@@ -330,7 +330,7 @@ impl HttpRequest {
         self.inner.head.uri.query().unwrap_or_default()
     }
 
-    /// Returns the host of the request.
+    /// Returns the host of the request, including the port if there is one.
     ///
     /// The URI authority takes precedence over the `Host` header.
     /// If the URI does not contain an authority, the `Host` header is
@@ -342,7 +342,13 @@ impl HttpRequest {
             .head
             .uri
             .authority()
-            .map(|authority| authority.host())
+            .map(|authority| {
+                // The `Host` header has no credentials, so they are left out here too.
+                let authority = authority.as_str();
+                authority
+                    .rsplit_once('@')
+                    .map_or(authority, |(_, host)| host)
+            })
             .or_else(|| {
                 self.inner
                     .head
@@ -450,6 +456,9 @@ impl HttpRequest {
     /// Each parameter is stored as a key-value pair, where the key is the
     /// parameter name and the value is the corresponding path segment.
     ///
+    /// Values are percent-decoded after matching, so they can contain a `/`.
+    /// A value that does not decode to valid UTF-8 is left encoded.
+    ///
     /// The returned read guard provides read-only access to the shared
     /// route parameters. Changes made through
     /// [`match_info_mut`](Self::match_info_mut) are visible through all
@@ -485,7 +494,7 @@ impl HttpRequest {
             .expect("request match_info lock poisoned")
     }
 
-    /// Returns a route parameter by name.
+    /// Returns a percent-decoded route parameter by name.
     ///
     /// The returned value is cloned from the shared parameter map.
     /// Returns `None` when the parameter does not exist.

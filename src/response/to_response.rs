@@ -1,3 +1,5 @@
+//! Conversion of handler return values into HTTP responses.
+
 use std::{borrow::Cow, convert::Infallible};
 
 use bytes::{Bytes, BytesMut};
@@ -246,7 +248,7 @@ where
 /// [`Bytes`], wrap it in a full response body, and set the content type
 /// to `application/octet-stream`.
 ///
-/// The resulting body type is [`FullBody`].
+/// The resulting body type is `FullBody`.
 macro_rules! impl_body_responder {
     ($res:ty, $bytes:expr) => {
         impl ToResponse for $res {
@@ -274,7 +276,7 @@ impl_body_responder!(Bytes, |value: Bytes| value);
 /// wrap the bytes in a full response body, and set the content type to
 /// `text/plain; charset=utf-8`.
 ///
-/// The resulting body type is [`FullBody`].
+/// The resulting body type is `FullBody`.
 macro_rules! impl_string_responder {
     ($res:ty, $bytes:expr) => {
         impl ToResponse for $res {
@@ -326,7 +328,7 @@ impl<'a> ToResponse for Cow<'a, str> {
 /// byte-oriented `ToResponse` implementation.
 ///
 /// The resulting response has an `application/octet-stream` content type
-/// and uses [`FullBody`] as its body type.
+/// and uses `FullBody` as its body type.
 impl ToResponse for BytesMut {
     type Body = FullBody;
 

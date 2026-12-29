@@ -88,8 +88,8 @@ impl Extensions {
     /// and uniquely owned.
     ///
     /// Returns `None` when the type is absent or the stored `Arc` is shared
-    /// with another clone of the extensions map. Use [`get_or_insert`] or
-    /// [`get_or_insert_with`] when copy-on-write mutation is required; those
+    /// with another clone of the extensions map. Use [`get_or_insert`](Self::get_or_insert) or
+    /// [`get_or_insert_with`](Self::get_or_insert_with) when copy-on-write mutation is required; those
     /// methods require `T: Clone`.
     pub fn get_mut<T: 'static>(&mut self) -> Option<&mut T> {
         self.map
@@ -315,5 +315,42 @@ mod tests {
 
         assert_eq!(extensions.get(), Some(&20u8));
         assert_eq!(extensions.get_mut(), Some(&mut 20u8));
+    }
+
+    #[test]
+    fn test_get_or_insert() {
+        // ----- Insert missing value
+        let mut extensions = Extensions::new();
+        *extensions.get_or_insert(1_u32) += 1;
+        assert_eq!(extensions.get(), Some(&2_u32));
+
+        // ----- Keep existing value
+        let value = extensions.get_or_insert_with::<u32, _>(|| unreachable!());
+        assert_eq!(*value, 2);
+    }
+
+    #[test]
+    fn test_shared_values_are_copied_on_write() {
+        // ----- Setup
+        let mut original = Extensions::new();
+        original.insert(1_u32);
+        let mut clone = original.clone();
+
+        // ----- Shared value
+        assert!(clone.get_mut::<u32>().is_none());
+        assert!(Arc::ptr_eq(
+            &original.get_arc::<u32>().unwrap(),
+            &clone.get_arc::<u32>().unwrap()
+        ));
+
+        // ----- Copied value
+        *clone.get_or_insert(0_u32) = 2;
+        assert_eq!(original.get(), Some(&1_u32));
+        assert_eq!(clone.get(), Some(&2_u32));
+    }
+
+    #[test]
+    fn test_debug_hides_values() {
+        assert_eq!(format!("{:?}", Extensions::new()), "Extensions");
     }
 }

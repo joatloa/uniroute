@@ -4,18 +4,11 @@
 //! type-based [`Extensions`] map, and handler types used by request,
 //! response, and error hooks.
 
-// ---------- Extensions
-
-mod extensions;
-
-/// A type map for storing request and application extensions.
-///
-/// Values are stored by concrete Rust type and shared through `Arc`.
-pub use extensions::Extensions;
-
-// ---------- Body
-
 mod body;
+mod extensions;
+mod hooks;
+
+// ---------- Public
 
 /// Request and response body types.
 ///
@@ -23,11 +16,10 @@ mod body;
 /// type-erased response bodies, and [`EitherBody`] for representing one
 /// of two possible body types.
 pub use body::{BoxBody, EitherBody, Payload};
-
-// ---------- Hooks
-
-mod hooks;
-
+/// A type map for storing request and application extensions.
+///
+/// Values are stored by concrete Rust type and shared through `Arc`.
+pub use extensions::Extensions;
 /// Types used by request, response, and error hooks.
 ///
 /// Includes the hook handler aliases and [`OnRequest`], which represents

@@ -1,88 +1,49 @@
-#[path = "common.rs"]
-mod common;
+use std::sync::mpsc;
 
-use actix_web::{App, http::StatusCode, test, web};
-use http::Method;
-use uniroute::{Endpoint, Router, adapters::actix_adapter, extract::Json};
+use actix_web::{App, HttpServer, dev::ServerHandle, rt::System, web};
+use uniroute::{Router, adapters::actix_adapter};
 
-// -------------------- Actix Adapter --------------------
+// -------------------- Server --------------------
 
-#[actix_web::test]
-async fn actix_adapter_translates_request_and_response() {
-    // ----- Setup
-    let router = Router::new()
-        .endpoint(
-            Endpoint::path("/adapter")
-                .method(Method::GET)
-                .handler(|| async { "adapter works" }),
-        )
-        .unwrap();
-
-    let app = test::init_service(
-        App::new()
-            .app_data(web::Data::new(router))
-            .default_service(web::to(actix_adapter::handler)),
-    )
-    .await;
-
-    // ----- Execute Request
-    let response =
-        test::call_service(&app, test::TestRequest::get().uri("/adapter").to_request()).await;
-
-    // ----- Verify Response
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(test::read_body(response).await.as_ref(), b"adapter works");
+struct Server {
+    port: u16,
+    handle: ServerHandle,
 }
 
-#[actix_web::test]
-async fn actix_adapter_preserves_request_payload() {
-    // ----- Setup
-    let router = Router::new()
-        .endpoint(
-            Endpoint::path("/echo")
-                .method(Method::POST)
-                .handler(|body: Json<serde_json::Value>| async move { body.to_string() }),
-        )
-        .unwrap();
-
-    let app = test::init_service(
-        App::new()
-            .app_data(web::Data::new(router))
-            .default_service(web::to(actix_adapter::handler)),
-    )
-    .await;
-
-    // ----- Execute Request
-    let response = test::call_service(
-        &app,
-        test::TestRequest::post()
-            .uri("/echo")
-            .set_json(serde_json::json!({"value": 5}))
-            .to_request(),
-    )
-    .await;
-
-    // ----- Verify Response
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(test::read_body(response).await.as_ref(), br#"{"value":5}"#);
+impl Server {
+    async fn stop(self) {
+        self.handle.stop(false).await;
+    }
 }
 
-#[actix_web::test]
-async fn actix_adapter_works_over_a_connection() {
-    let router = web::Data::new(common::router());
-    let server = actix_web::HttpServer::new(move || {
-        App::new()
-            .app_data(router.clone())
-            .default_service(web::to(actix_adapter::handler))
-    })
-    .workers(1)
-    .bind(("127.0.0.1", 0))
-    .unwrap();
-    let port = server.addrs()[0].port();
-    let server = server.run();
-    let handle = server.handle();
-    actix_web::rt::spawn(server);
+/// Actix needs its own runtime, so the server gets a thread.
+async fn start(router: Router) -> Server {
+    let (sender, receiver) = mpsc::channel();
 
-    common::check(port, 3_000_000).await;
-    handle.stop(false).await;
+    std::thread::spawn(move || {
+        System::new().block_on(async move {
+            let router = web::Data::new(router);
+            let server = HttpServer::new(move || {
+                App::new()
+                    .app_data(router.clone())
+                    .default_service(web::to(actix_adapter::handler))
+            })
+            .workers(1)
+            .disable_signals()
+            .bind(("127.0.0.1", 0))
+            .unwrap();
+            let port = server.addrs()[0].port();
+            let server = server.run();
+
+            sender.send((port, server.handle())).unwrap();
+            server.await.unwrap();
+        });
+    });
+
+    let (port, handle) = receiver.recv().unwrap();
+    Server { port, handle }
 }
+
+// -------------------- Tests --------------------
+
+adapter_tests!(3_000_000);

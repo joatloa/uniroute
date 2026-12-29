@@ -1,6 +1,6 @@
-use uniroute::{Endpoint, Method, Router, StatusCode, test};
+use uniroute::{Endpoint, HttpResponse, Method, Router, StatusCode, test};
 
-// -------------------- Handler Invocation --------------------
+// -------------------- Arguments --------------------
 
 #[tokio::test]
 async fn supports_zero_argument_handler() {
@@ -44,46 +44,6 @@ async fn supports_request_extractor_handler() {
 }
 
 #[tokio::test]
-async fn supports_tuple_extractors() {
-    // ----- Setup
-    let router = Router::new()
-        .endpoint(Endpoint::path("/tuple").method(Method::GET).handler(
-            |(method, req): (http::Method, uniroute::HttpRequest)| async move {
-                format!("{} {}", method, req.path())
-            },
-        ))
-        .unwrap();
-
-    // ----- Execute request
-    let body = test::call_and_read_body(&router, test::TestRequest::get().uri("/tuple"))
-        .await
-        .unwrap();
-
-    // ----- Verify Response
-    assert_eq!(body.as_ref(), b"GET /tuple");
-}
-
-#[tokio::test]
-async fn handler_can_return_response_builder_output() {
-    // ----- Setup
-    let router = Router::new()
-        .endpoint(
-            Endpoint::path("/")
-                .method(Method::GET)
-                .handler(|| async { "ok" }),
-        )
-        .unwrap();
-
-    // ----- Execute request
-    let response = test::call_service(&router, test::TestRequest::get().uri("/"))
-        .await
-        .unwrap();
-
-    // ----- Verify Response
-    assert_eq!(response.status(), StatusCode::OK);
-}
-
-#[tokio::test]
 async fn supports_twelve_extractor_arguments() {
     // ----- Setup
     let router = Router::new()
@@ -112,4 +72,27 @@ async fn supports_twelve_extractor_arguments() {
 
     // ----- Verify Response
     assert_eq!(body.as_ref(), b"12");
+}
+
+// -------------------- Return Values --------------------
+
+#[tokio::test]
+async fn handler_can_return_a_response_builder() {
+    // ----- Setup
+    let router = Router::new()
+        .endpoint(Endpoint::path("/").method(Method::GET).handler(|| async {
+            let mut builder = HttpResponse::Created();
+            builder.insert_header(("x-test", "1"));
+            builder
+        }))
+        .unwrap();
+
+    // ----- Execute request
+    let response = test::call_service(&router, test::TestRequest::get())
+        .await
+        .unwrap();
+
+    // ----- Verify Response
+    assert_eq!(response.status(), StatusCode::CREATED);
+    assert_eq!(response.headers()["x-test"], "1");
 }

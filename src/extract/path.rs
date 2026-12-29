@@ -11,7 +11,8 @@ use crate::{error::UnirouteError, request::HttpRequest, types::Payload};
 /// Extracts and deserializes route path parameters.
 ///
 /// `Path<T>` obtains the parameters captured by the matched route and
-/// deserializes them into `T` using [`serde_urlencoded`].
+/// deserializes them into `T` using [`serde_urlencoded`]. The parameters are
+/// percent-decoded, so `/users/ada%20l` captures `ada l`.
 ///
 /// The target type must implement [`serde::de::DeserializeOwned`].
 /// This allows the extracted value to own its data rather than borrow

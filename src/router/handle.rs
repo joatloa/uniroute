@@ -1,16 +1,17 @@
+//! Internal request dispatch and middleware-pipeline execution.
+
 use std::sync::Arc;
 
-use bytes::Bytes;
-use http::{Method, StatusCode, header::ALLOW, header::CONTENT_LENGTH};
+use http::{Method, StatusCode, header::ALLOW};
+use percent_encoding::percent_decode_str;
 
 use crate::{
     HttpRequest, HttpResponse, OnRequest, Payload, PayloadTooLarge, UnirouteError,
     body_limit::{BodyLimit, DEFAULT_BODY_LIMIT},
     middleware::{Next, Terminal},
-    openapi::generate_openapi,
-    router::{RouterInner, reference::reference_html, table::MethodRoutes},
+    router::{RouterInner, table::MethodRoutes},
     types::BoxBody,
-    utils::empty_body,
+    utils::without_body,
 };
 
 /// Processes an incoming request using the router's registered configuration.
@@ -98,7 +99,7 @@ async fn dispatch(
     }
 
     // ----- Built-in OpenAPI routes
-    if let Some(response) = openapi_response(&inner, request.path(), request.method())? {
+    if let Some(response) = inner.openapi.respond(request.path(), request.method())? {
         return Ok(response);
     }
 
@@ -128,7 +129,7 @@ async fn dispatch(
     // Populate route parameters before endpoint middleware executes.
     *request.match_info_mut() = params
         .iter()
-        .map(|(key, value)| (key.to_string(), value.to_string()))
+        .map(|(key, value)| (key.to_owned(), decode_parameter(value)))
         .collect();
 
     // ----- Handler
@@ -158,6 +159,14 @@ async fn dispatch(
     })
 }
 
+/// Decodes a captured path segment, or keeps it as it is if the result is not
+/// valid UTF-8.
+fn decode_parameter(value: &str) -> String {
+    percent_decode_str(value)
+        .decode_utf8()
+        .map_or_else(|_| value.to_owned(), |decoded| decoded.into_owned())
+}
+
 /// The value of the `Allow` header.
 fn allowed_methods(routes: &MethodRoutes) -> String {
     let mut methods: Vec<_> = routes.keys().map(Method::as_str).collect();
@@ -167,103 +176,4 @@ fn allowed_methods(routes: &MethodRoutes) -> String {
     methods.sort_unstable();
 
     methods.join(", ")
-}
-
-/// Drops the body, but keeps its length in the headers if it is known.
-fn without_body(response: HttpResponse<BoxBody>) -> HttpResponse<BoxBody> {
-    response.map_body(|parts, body| {
-        let has_length = !parts.status.is_informational()
-            && !matches!(
-                parts.status,
-                StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED
-            );
-        if let Some(length) = body.size_hint().exact().filter(|_| has_length) {
-            parts
-                .headers
-                .entry(CONTENT_LENGTH)
-                .or_insert_with(|| length.into());
-        }
-
-        empty_body()
-    })
-}
-
-// -------------------- Built-in routes --------------------
-
-/// Resolves a request targeting one of the configured built-in OpenAPI endpoints.
-///
-/// Returns `Ok(None)` when the request path does not match either configured
-/// OpenAPI path. Returns a response for matching paths, including a
-/// `405 Method Not Allowed` response when the request method is neither `GET`
-/// nor `HEAD`.
-///
-/// The JSON endpoint returns the generated OpenAPI document. The reference
-/// endpoint returns an HTML page that loads Scalar and displays the document.
-fn openapi_response(
-    inner: &RouterInner,
-    path: &str,
-    method: &Method,
-) -> Result<Option<HttpResponse<BoxBody>>, UnirouteError> {
-    let Some(config) = inner
-        .openapi_config
-        .as_ref()
-        .filter(|config| !config.disabled)
-    else {
-        return Ok(None);
-    };
-    let is_reference = config.reference_path.as_deref() == Some(path);
-    let is_json = config.json_path.as_deref() == Some(path);
-
-    if !is_reference && !is_json {
-        return Ok(None);
-    }
-
-    if method != Method::GET && method != Method::HEAD {
-        let response = HttpResponse::MethodNotAllowed()
-            .insert_header((ALLOW, "GET, HEAD"))
-            .finish();
-
-        return Ok(Some(response));
-    }
-
-    // Generated for the page too, so that an invalid document is noticed there.
-    let document = openapi_json(inner)?;
-
-    let response = match config.json_path.as_deref() {
-        Some(_) if is_json => HttpResponse::Ok()
-            .content_type("application/json")
-            .body(document),
-        Some(spec_url) => HttpResponse::Ok()
-            .content_type("text/html; charset=utf-8")
-            .body(reference_html(&inner.reference_script, spec_url)),
-        None => HttpResponse::NotFound().finish(),
-    };
-
-    Ok(Some(if method == Method::HEAD {
-        without_body(response)
-    } else {
-        response
-    }))
-}
-
-/// The document served over HTTP. It is generated once.
-fn openapi_json(inner: &RouterInner) -> Result<Bytes, UnirouteError> {
-    if let Some(json) = inner.openapi_json.get() {
-        return Ok(json.clone());
-    }
-
-    let config = inner.openapi_config.clone().unwrap_or_default();
-    let document = generate_openapi(
-        &inner.openapi_operations,
-        &inner.utoipa_paths,
-        inner.openapi_document.as_deref(),
-        Some(&config),
-        config.title.clone(),
-        config.document_version.clone(),
-    )
-    .map_err(|error| UnirouteError::Internal(Box::new(error)))?;
-    let json = serde_json::to_vec(&document)
-        .map_err(|error| UnirouteError::Serialization(Box::new(error)))?;
-
-    Ok(inner.openapi_json.get_or_init(|| json.into()).clone())
 }

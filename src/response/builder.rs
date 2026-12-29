@@ -1,3 +1,5 @@
+//! Response builder and status-specific builder shortcuts.
+
 use bytes::Bytes;
 use http::{
     HeaderName, HeaderValue, Response, StatusCode, Version,
@@ -301,7 +303,8 @@ impl HttpResponseBuilder {
 
     /// Serializes a value as JSON and sets it as the response body.
     ///
-    /// The response content type is set to `application/json`.
+    /// The response content type is set to `application/json`, unless the
+    /// builder already has one, such as `application/problem+json`.
     ///
     /// This method finalizes the builder and returns an [`HttpResponse`],
     /// not a `Result`. If serialization fails, it produces an empty-body
@@ -311,7 +314,12 @@ impl HttpResponseBuilder {
     pub fn json(&mut self, value: impl Serialize) -> HttpResponse {
         match serde_json::to_vec(&value) {
             Ok(body) => {
-                self.content_type("application/json");
+                let has_content_type = self
+                    .inner()
+                    .is_some_and(|response| response.headers().contains_key(CONTENT_TYPE));
+                if !has_content_type {
+                    self.content_type("application/json");
+                }
                 self.body(body)
             }
             Err(error) => {

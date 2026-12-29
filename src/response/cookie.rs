@@ -1,4 +1,4 @@
-//! Cookie types exposed by Uniroute.
+//! Cookie types and utilities re-exported from the `cookie` crate.
 //!
 //! Uniroute re-exports the cookie types from the [`cookie`] crate so
 //! applications can construct and configure cookies without depending

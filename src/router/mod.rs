@@ -52,36 +52,21 @@
 //! // Pass incoming requests to the router using Router::handle.
 //! ```
 
-// ---------- Handle Requests
-
-/// Internal request dispatch and middleware-pipeline execution.
-pub(crate) mod handle;
-
-pub(crate) use handle::handle_request;
-
-// ---------- Error
-
 mod error;
+mod router;
+
+pub(crate) mod handle;
+pub(crate) mod table;
+
+// ---------- Public
 
 /// Errors that can occur while registering routes.
 pub use error::RouteError;
-
-// ---------- Routes
-
-/// The registered routes.
-pub(crate) mod table;
-
-// ---------- Reference Page
-
-/// The built-in API reference page.
-pub(crate) mod reference;
-
-// ---------- Router
-
-mod router;
-
-/// Shared router configuration.
-pub(crate) use router::RouterInner;
-
 /// The application router used to configure routes and request processing.
 pub use router::Router;
+
+// ---------- Internal
+
+pub(crate) use handle::handle_request;
+/// Shared router configuration.
+pub(crate) use router::RouterInner;

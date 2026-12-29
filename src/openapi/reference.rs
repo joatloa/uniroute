@@ -17,9 +17,9 @@ const SCALAR_INTEGRITY: &str =
 
 /// The script that renders the reference page.
 #[derive(Clone)]
-pub(crate) struct ReferenceScript {
-    pub(crate) url: String,
-    pub(crate) integrity: Option<String>,
+pub(super) struct ReferenceScript {
+    pub(super) url: String,
+    pub(super) integrity: Option<String>,
 }
 
 impl Default for ReferenceScript {
@@ -35,7 +35,7 @@ impl Default for ReferenceScript {
 
 /// Builds the page that loads Scalar, which fetches the OpenAPI document from
 /// `spec_url`.
-pub(crate) fn reference_html(script: &ReferenceScript, spec_url: &str) -> String {
+pub(super) fn reference_html(script: &ReferenceScript, spec_url: &str) -> String {
     // `<` could end the script element.
     let spec_url = serde_json::Value::from(spec_url)
         .to_string()

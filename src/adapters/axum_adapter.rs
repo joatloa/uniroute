@@ -1,5 +1,7 @@
 //! Axum integration.
 //!
+//! Enable the `axum` Cargo feature to use this module.
+//!
 //! This adapter allows an Axum application to serve native Axum routes
 //! alongside routes handled by a Uniroute [`Router`].
 //!

@@ -7,8 +7,8 @@
 //! before calling the handler and supplies the extracted values as the
 //! handler's arguments.
 //!
-//! Each extractor receives a reference to the [`HttpRequest`](crate::HttpRequest)
-//! and mutable access to the request [`Payload`](crate::types::Payload).
+//! Each extractor receives a reference to the [`HttpRequest`]
+//! and mutable access to the request [`Payload`].
 //! The mutable payload allows body extractors to consume the request body,
 //! while metadata extractors can leave it untouched.
 //!
@@ -23,8 +23,8 @@
 //!
 //! The following types can also be extracted directly:
 //!
-//! - [`HttpRequest`](crate::HttpRequest), for access to the complete request.
-//! - [`Method`](http::Method), for the request's HTTP method.
+//! - [`HttpRequest`], for access to the complete request.
+//! - [`Method`], for the request's HTTP method.
 //! - [`http::Uri`], for the request URI.
 //! - `()`, for handlers that do not require arguments.
 //!
