@@ -995,53 +995,59 @@ The [`examples/`](examples/) directory contains runnable host-framework and Open
 
 ## Performance
 
-These numbers were measured before 0.3.0, which reduced the cost of the router itself. Run `cargo bench` for current ones.
+The following benchmarks were run through GitHub Actions against the current implementation. They compare native framework handlers with equivalent handlers running through Uniroute's adapters, and measure the cost of the router independently of a server.
 
-The following benchmarks compare native framework handlers against equivalent handlers running through Uniroute's adapters.
+Run `cargo bench` to reproduce the benchmarks locally. Results depend on the machine and environment used for testing and should not be treated as universal performance guarantees.
+
+### Router overhead
+
+Measures the cost of routing requests through Uniroute without starting a server. The benchmark uses a router with 28 endpoints, two router-level middlewares, one endpoint middleware, and OpenAPI metadata on most endpoints.
+
+| Benchmark | Time |
+|---|---:|
+| Static route | 926.92 ns |
+| Parameterized route | 1.0434 µs |
+| Not found | 607.80 ns |
+| OpenAPI JSON | 676.13 ns |
+
+These measurements isolate the router itself from network, server, and adapter overhead.
 
 ### Adapter overhead
 
-Measures the additional latency introduced by routing a request through Uniroute, without focusing on JSON request handling.
+Measures end-to-end request latency when routing a request through each framework natively or through its Uniroute adapter. Additional latency is the difference between the two measurements.
 
 | Framework | Native | Uniroute | Additional latency | Relative overhead |
 |---|---:|---:|---:|---:|
-| Actix Web | 223.47 µs | 295.82 µs | 72.35 µs | +32.4% |
-| Axum | 220.37 µs | 237.10 µs | 16.73 µs | +7.6% |
-| Rocket | 259.29 µs | 333.36 µs | 74.07 µs | +28.6% |
+| Actix Web | 51.04 µs | 73.73 µs | 22.69 µs | +44.5% |
+| Axum | 49.68 µs | 51.19 µs | 1.51 µs | +3.0% |
+| Rocket | 53.93 µs | 88.38 µs | 34.45 µs | +63.9% |
 
-### JSON request overhead
+### JSON response overhead
 
-Measures request handling with JSON payloads, comparing each framework's native implementation against its Uniroute adapter.
+Measures request handling when the endpoint returns a JSON response, comparing each framework's native implementation against its Uniroute adapter.
 
 | Framework | Native | Uniroute | Additional latency | Relative overhead |
 |---|---:|---:|---:|---:|
-| Actix Web | 220.64 µs | 296.19 µs | 75.55 µs | +34.2% |
-| Axum | 219.97 µs | 241.41 µs | 21.44 µs | +9.7% |
-| Rocket | 264.11 µs | 343.56 µs | 79.45 µs | +30.1% |
+| Actix Web | 48.99 µs | 71.21 µs | 22.22 µs | +45.4% |
+| Axum | 49.22 µs | 48.98 µs | −0.24 µs | −0.5% |
+| Rocket | 50.49 µs | 84.62 µs | 34.13 µs | +67.6% |
+
+For Axum, the measured Uniroute result is marginally faster than the native result. Differences this small should be treated as measurement variation rather than a meaningful performance advantage.
 
 ### Concurrent throughput
 
-The following benchmarks measure throughput across different request counts. Each value shows native framework throughput followed by Uniroute throughput, with the percentage indicating the relative throughput reduction compared to the native implementation.
+The concurrent benchmarks measure throughput at different request counts. Values are in thousands of requests per second (`k req/s`). Each comparison shows **Native / Uniroute (relative throughput reduction)**.
 
-**Regular requests**
-
-| Framework | 1 request | 10 requests | 100 requests | 500 requests |
-|---|---:|---:|---:|---:|
-| Actix Web | 4.46 / 3.34 (−25.2%) | 19.15 / 15.29 (−20.1%) | 29.17 / 24.09 (−17.4%) | 28.68 / 21.63 (−24.6%) |
-| Axum | 4.35 / 4.14 (−4.8%) | 17.52 / 16.41 (−6.3%) | 28.05 / 27.02 (−3.7%) | 27.23 / 26.50 (−2.7%) |
-| Rocket | 3.73 / 2.84 (−24.0%) | 14.69 / 12.71 (−13.4%) | 24.69 / 22.01 (−10.8%) | 24.17 / 22.51 (−6.9%) |
-
-**JSON requests**
+The following JSON response concurrency results were available:
 
 | Framework | 1 request | 10 requests | 100 requests | 500 requests |
 |---|---:|---:|---:|---:|
-| Actix Web | 4.33 / 3.20 (−26.0%) | 17.91 / 14.75 (−17.6%) | 27.19 / 22.45 (−17.4%) | 27.04 / 21.85 (−19.2%) |
-| Axum | 4.42 / 4.14 (−6.2%) | 17.31 / 16.23 (−6.3%) | 26.97 / 26.46 (−1.9%) | 26.82 / 25.68 (−4.3%) |
-| Rocket | 3.65 / 2.83 (−22.5%) | 14.60 / 12.66 (−13.3%) | 24.40 / 22.64 (−7.2%) | 24.34 / 23.54 (−3.3%) |
+| Axum | — / 19.05 | — / 65.79 | — / 93.35 | 93.00 / 86.17 (−7.3%) |
+| Rocket | 18.13 / 11.23 (−38.1%) | 57.82 / 39.12 (−32.4%) | 78.48 / 54.82 (−30.1%) | 63.33 / 52.51 (−17.1%) |
 
-All throughput values are in thousands of requests per second (`k req/s`). Each cell represents **Native / Uniroute (relative reduction)**.
+Native Axum results were available only for 500 concurrent requests in the supplied results. Actix Web concurrency results and the regular-request concurrency results are not included here.
 
-Benchmark results are specific to the machine and environment used for testing and should not be treated as universal performance guarantees.
+All benchmark results are specific to the machine and environment used for testing. They are useful for comparing implementations under the same conditions, but should not be treated as universal performance guarantees.
 
 ## License
 
