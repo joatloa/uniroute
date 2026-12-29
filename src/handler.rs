@@ -135,12 +135,6 @@ pub(crate) trait ErasedHandler: Send + Sync {
     /// outputs are converted through [`ToResponse`]; a handler's `Result::Err`
     /// is therefore a response value rather than a pipeline error.
     fn call<'a>(&'a self, req: &'a HttpRequest, payload: &'a mut Payload) -> HandlerFuture<'a>;
-
-    /// Creates a boxed clone of this handler.
-    ///
-    /// This allows erased handlers to be cloned without knowing their
-    /// concrete types.
-    fn clone_box(&self) -> Box<dyn ErasedHandler>;
 }
 
 /// Adapts a typed handler into the erased handler interface.
@@ -201,22 +195,11 @@ where
             Ok(response)
         })
     }
-
-    /// Creates a boxed clone of this adapter.
-    ///
-    /// The underlying handler is cloned, while the argument type marker
-    /// is recreated.
-    fn clone_box(&self) -> Box<dyn ErasedHandler> {
-        Box::new(Self {
-            handler: self.handler.clone(),
-            _args: std::marker::PhantomData,
-        })
-    }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::HashMap, sync::Arc};
+    use std::sync::Arc;
 
     use bytes::Bytes;
     use http::StatusCode;
@@ -238,7 +221,7 @@ mod tests {
         let request = HttpRequest::new(
             RequestHead::default(),
             Arc::new(Extensions::new()),
-            HashMap::new(),
+            Extensions::new(),
         );
         let mut payload: Payload = Box::pin(Empty::<Bytes>::new().map_err(|never| match never {}));
 

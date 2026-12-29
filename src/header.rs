@@ -11,6 +11,8 @@ use crate::UnirouteError;
 
 pub use http::{HeaderName, HeaderValue, header::*};
 
+// -------------------- Header Pairs --------------------
+
 /// Converts a header name/value input into validated HTTP header types.
 ///
 /// This trait is implemented for two-element tuples whose first element can

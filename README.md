@@ -16,9 +16,11 @@ Uniroute is not intended to replace a complete web server or to hide the framewo
 - [Quick start](#quick-start)
 - [Routing and handlers](#routing-and-handlers)
   - [Handler return values](#handler-return-values)
+  - [Composing routers](#composing-routers)
 - [Extractors](#extractors)
   - [A realistic endpoint](#a-realistic-endpoint)
   - [Handling extraction failures](#handling-extraction-failures)
+  - [Request body limit](#request-body-limit)
 - [Application data](#application-data)
 - [Middleware](#middleware)
 - [Request and response hooks](#request-and-response-hooks)
@@ -73,7 +75,7 @@ Add the crate and enable the adapter used by your server. For example, an Actix 
 
 ```toml
 [dependencies]
-uniroute = { version = "0.2.9", features = ["actix"] }
+uniroute = { version = "0.3.0", features = ["actix"] }
 actix-web = "4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -83,7 +85,7 @@ For Axum:
 
 ```toml
 [dependencies]
-uniroute = { version = "0.2.9", features = ["axum"] }
+uniroute = { version = "0.3.0", features = ["axum"] }
 axum = "0.8"
 tokio = { version = "1", features = ["full"] }
 serde = { version = "1", features = ["derive"] }
@@ -94,7 +96,7 @@ For Rocket:
 
 ```toml
 [dependencies]
-uniroute = { version = "0.2.9", features = ["rocket"] }
+uniroute = { version = "0.3.0", features = ["rocket"] }
 rocket = "0.5"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -103,13 +105,13 @@ serde_json = "1"
 You can enable more than one adapter by combining feature names:
 
 ```toml
-uniroute = { version = "0.2.9", features = ["actix", "axum", "rocket"] }
+uniroute = { version = "0.3.0", features = ["actix", "axum", "rocket"] }
 ```
 
 If you only need to build a router or use Uniroute's request, extractor, and response types from another integration, omit the adapter features:
 
 ```toml
-uniroute = "0.2.9"
+uniroute = "0.3.0"
 ```
 
 Enabling an Uniroute adapter feature makes that adapter available inside Uniroute. Add the corresponding framework crate as a direct dependency when your application also imports its APIs (for example, `actix_web::App` or `axum::Router`).
@@ -250,6 +252,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 `Option<T>` has special response behavior: `Some(value)` uses `value`'s response conversion and `None` becomes an empty `404 Not Found`. `Result<T, E>` does **not** automatically map `Err` to a `4xx` or `5xx` status. Both `Ok` and `Err` are converted using their own `ToResponse` implementations, so choose an error type that produces the status and body you intend.
 
+### Composing routers
+
+`Router::nest` adds the endpoints of another router below a prefix, and `Router::merge` adds them as they are:
+
+```rust
+use uniroute::{Endpoint, Method, RouteError, Router};
+
+fn api() -> Result<Router, RouteError> {
+    let users = Router::new().endpoint(
+        Endpoint::path("/{id}")
+            .method(Method::GET)
+            .handler(|| async { "user" }),
+    )?;
+
+    // Serves `/api/users/{id}`.
+    Router::new().nest("/api/users", users)
+}
+```
+
+The other router's middleware, body limit and application data come along, and its middleware only applies to its own endpoints. Its hooks and OpenAPI configuration are dropped, since those belong to the outer router.
+
+Libraries that receive a `&mut Router` can use `add_endpoint`, `add_endpoints`, `add_middleware` and `add_app_data`.
+
+`GET` endpoints also answer `HEAD` requests, without the body, unless the path has a `HEAD` endpoint.
+
 ## Extractors
 
 Declare extractors as handler arguments. Uniroute runs them before invoking the handler. Built-in extractors include:
@@ -365,6 +392,36 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 The `Option` wrapper discards the original extraction error. The `Result` wrapper preserves it as the `Err` value; its inner error must be convertible into the chosen error type. Since a failed `Json<T>` has already taken the request payload, wrapping it in `Option` does not make the body available to another extractor.
 
 Implement [`Extract`](https://docs.rs/uniroute/latest/uniroute/extract/trait.Extract.html) to provide an application-specific handler argument. Uniroute supports tuples of up to twelve extractors.
+
+### Request body limit
+
+At most 2 MiB of a request body can be read. Change this for the router, or for one endpoint:
+
+```rust
+use uniroute::{
+    Endpoint, HttpRequest, HttpResponse, Method, PayloadTooLarge, RouteError, Router,
+    UnirouteError,
+};
+
+fn api() -> Result<Router, RouteError> {
+    Router::new()
+        .body_limit(64 * 1024)
+        .on_error(|error: UnirouteError, _: HttpRequest| async move {
+            match error.downcast_ref::<PayloadTooLarge>() {
+                Some(error) => HttpResponse::PayloadTooLarge().body(error.to_string()),
+                None => HttpResponse::InternalServerError().finish(),
+            }
+        })
+        .endpoint(
+            Endpoint::path("/avatar")
+                .method(Method::PUT)
+                .body_limit(10 * 1024 * 1024)
+                .handler(|| async { "saved" }),
+        )
+}
+```
+
+The limit is enforced while reading, and does not affect handlers that ignore the body. Without an `on_error` hook, the response is `413 Payload Too Large`. An endpoint's limit applies once it is matched, so router middleware that reads the body is held to the router's limit.
 
 ## Application data
 
@@ -639,6 +696,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+The document is generated once and then cached. The reference page loads a fixed version of Scalar from jsDelivr and verifies its hash. To host the script yourself, pass its URL to `Router::openapi_script`.
+
 ## Testing
 
 The `uniroute::test` module sends requests through a `Router` without starting a server or an adapter.
@@ -803,9 +862,11 @@ An adapter translates the host framework's request and response types to and fro
 
 | Adapter | Feature | Integration point | Request-body behavior |
 |---|---|---|---|
-| Actix Web 4 | `actix` | `App::default_service` | Buffers the incoming Actix payload before dispatch because it is not `Send` |
+| Actix Web 4 | `actix` | `App::default_service` | Reads the Actix payload as the handler reads the body |
 | Axum 0.8 | `axum` | `Router::fallback` plus `axum_adapter::serve` | Passes the Axum body stream through to Uniroute |
-| Rocket 0.5 | `rocket` | Low-priority catch-all routes via `rocket_adapter::serve` | Reads the request body up to Rocket's `limits.bytes` setting |
+| Rocket 0.5 | `rocket` | Low-priority catch-all routes via `rocket_adapter::serve` | Buffers the request body up to Rocket's `limits.bytes` setting, which is 8 KiB by default |
+
+Every adapter describes the connection, which `HttpRequest::connection_info()` returns: the scheme, the address that the server listens on, and the peer address. Behind a reverse proxy, these describe the connection to the proxy. Uniroute never reads `Forwarded` or `X-Forwarded-*` headers, because only the application knows whether to trust them.
 
 ### Actix Web
 
@@ -836,7 +897,7 @@ async fn main() -> std::io::Result<()> {
 }
 ```
 
-The adapter copies the peer address when Actix provides it. It buffers the complete incoming body before Uniroute sees it; large-body limits and buffering policy should therefore be considered at the Actix/server boundary.
+Errors while reading the body reach `on_error`. The [body limit](#request-body-limit) applies as the body is read.
 
 ### Axum
 
@@ -870,7 +931,23 @@ async fn main() -> std::io::Result<()> {
 }
 ```
 
-The adapter adds the Uniroute router as an Axum `Extension`. The peer address is not currently populated in `HttpRequest` by this adapter, so `HttpRequest::peer_addr()` returns `None` for these requests.
+The adapter adds the Uniroute router as an Axum `Extension`, and provides the peer address. If you start the server yourself, for example to use TLS, use `into_make_service_with_connect_info`, or else `HttpRequest::peer_addr()` returns `None`:
+
+```rust
+use std::net::SocketAddr;
+
+use axum::{Extension, Router as AxumRouter};
+use tokio::net::TcpListener;
+use uniroute::Router;
+
+async fn serve(listener: TcpListener, app: AxumRouter, api: Router) -> std::io::Result<()> {
+    let service = app
+        .layer(Extension(api))
+        .into_make_service_with_connect_info::<SocketAddr>();
+
+    axum::serve(listener, service).await
+}
+```
 
 ### Rocket
 
@@ -900,7 +977,7 @@ async fn main() -> Result<(), rocket::Error> {
 }
 ```
 
-Rocket's request version is represented as HTTP/1.1 by this adapter. Request bodies are read using Rocket's configured `limits.bytes` limit. When converting responses, hop-by-hop headers, `Content-Length` (because the body is streamed), and header values that are not valid UTF-8 are omitted. The response body is streamed to Rocket through a Tokio duplex stream; a body-stream error stops copying and cannot be turned into a new HTTP status after streaming begins.
+Rocket's request version is represented as HTTP/1.1 by this adapter. Request bodies are read using Rocket's configured `limits.bytes` limit; reading a larger body fails like it does for the [body limit](#request-body-limit). When converting responses, hop-by-hop headers, `Content-Length` (because the body is streamed), and header values that are not valid UTF-8 are omitted. The response body is streamed to Rocket through a Tokio duplex stream; a body-stream error stops copying and cannot be turned into a new HTTP status after streaming begins.
 
 ### Combining adapters
 
@@ -917,6 +994,8 @@ The [`examples/`](examples/) directory contains runnable host-framework and Open
 - [`openapi-macros`](examples/openapi-macros): Utoipa-generated operation and schemas.
 
 ## Performance
+
+These numbers were measured before 0.3.0, which reduced the cost of the router itself. Run `cargo bench` for current ones.
 
 The following benchmarks compare native framework handlers against equivalent handlers running through Uniroute's adapters.
 

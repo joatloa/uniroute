@@ -8,23 +8,41 @@
 //! Requests matched by native Axum routes are handled by Axum; requests
 //! reaching the fallback are forwarded to Uniroute.
 //!
+//! # Peer address
+//!
+//! [`serve`] provides the peer address of each connection. If you start the
+//! server yourself, use `into_make_service_with_connect_info`, or else
+//! [`HttpRequest::peer_addr`] returns `None`:
+//!
+//! ```ignore
+//! let app = app.layer(Extension(router));
+//! let service = app.into_make_service_with_connect_info::<SocketAddr>();
+//! axum::serve(listener, service).await?;
+//! ```
+//!
+//! A server that terminates TLS can also add a [`ConnectionInfo`] to the request
+//! extensions, which the adapter passes on.
+//!
+//! # Request body handling
+//!
 //! Unlike adapters that need to buffer a non-`Send` incoming payload,
 //! this adapter forwards Axum's request body stream directly.
 
-use std::{collections::HashMap, io};
+use std::{io, net::SocketAddr};
 
 use axum::{
     Router as AxumRouter,
     body::Body,
-    extract::Extension,
-    http::{Request, Response, StatusCode},
+    extract::{ConnectInfo, Extension},
+    http::{Request, Response, StatusCode, uri::Scheme},
 };
 use futures_util::StreamExt;
 use http_body_util::StreamBody;
 use tokio::net::TcpListener;
 
 use crate::{
-    HttpRequest, HttpResponse, Router, UnirouteError, request::RequestHead, types::Payload,
+    ConnectionInfo, Extensions, HttpRequest, HttpResponse, Router, UnirouteError,
+    request::RequestHead, types::Payload,
 };
 
 // -------------------- Server --------------------
@@ -76,9 +94,18 @@ use crate::{
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub async fn serve(listener: TcpListener, app: AxumRouter, router: Router) -> io::Result<()> {
-    let app = app.layer(Extension(router));
+    let connection = ConnectionInfo {
+        scheme: Some(Scheme::HTTP),
+        local_addr: listener.local_addr().ok(),
+        peer_addr: None,
+    };
+    let app = app.layer(Extension(router)).layer(Extension(connection));
 
-    axum::serve(listener, app).await
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .await
 }
 
 // -------------------- Axum Handler --------------------
@@ -95,8 +122,8 @@ pub async fn serve(listener: TcpListener, app: AxumRouter, router: Router) -> io
 /// mapped to `500 Internal Server Error`.
 ///
 /// The request body is forwarded as a stream rather than buffered by this
-/// adapter. The peer address is not populated, so
-/// [`HttpRequest::peer_addr`] returns `None` for requests handled here.
+/// adapter. The peer address is taken from Axum's [`ConnectInfo`], which is only
+/// present if the server provides it, as [`serve`] does.
 pub async fn handler(
     Extension(router): Extension<Router>,
     request: Request<Body>,
@@ -104,12 +131,22 @@ pub async fn handler(
     // ----- Request Parts
     let (parts, body) = request.into_parts();
 
+    let mut connection = parts
+        .extensions
+        .get::<ConnectionInfo>()
+        .cloned()
+        .unwrap_or_default();
+    connection.scheme = connection.scheme.or_else(|| parts.uri.scheme().cloned());
+    if let Some(ConnectInfo(address)) = parts.extensions.get::<ConnectInfo<SocketAddr>>() {
+        connection.peer_addr = Some(*address);
+    }
+
     let head = RequestHead {
         method: parts.method,
         uri: parts.uri,
         version: parts.version,
         headers: parts.headers,
-        peer_addr: None,
+        peer_addr: connection.peer_addr,
     };
 
     // ----- Request Body
@@ -120,7 +157,9 @@ pub async fn handler(
     })));
 
     // ----- Uniroute Request
-    let request = HttpRequest::new(head, router.inner.app_data.clone(), HashMap::new());
+    let mut extensions = Extensions::new();
+    extensions.insert(connection);
+    let request = HttpRequest::new(head, router.inner.app_data.clone(), extensions);
 
     // ----- Handle Request
     let response = router

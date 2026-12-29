@@ -6,6 +6,8 @@ use std::{
 use super::Extract;
 use crate::{error::UnirouteError, request::HttpRequest, types::Payload};
 
+// -------------------- Path --------------------
+
 /// Extracts and deserializes route path parameters.
 ///
 /// `Path<T>` obtains the parameters captured by the matched route and
@@ -72,7 +74,7 @@ impl<T> DerefMut for Path<T> {
     }
 }
 
-// ----- Extract
+// -------------------- Extract --------------------
 
 /// Deserializes the matched route's path parameters into `Path<T>`.
 impl<T> Extract for Path<T>

@@ -21,9 +21,12 @@ use cookie::Cookie;
 use http::{
     Method, Uri, Version,
     header::{CONTENT_LENGTH, CONTENT_TYPE, COOKIE, HOST, HeaderMap},
+    uri::{Authority, Scheme},
 };
 
 use crate::Extensions;
+
+// -------------------- Request Head --------------------
 
 /// Represents the metadata associated with an incoming HTTP request.
 ///
@@ -95,6 +98,66 @@ impl RequestHead {
     }
 }
 
+// -------------------- Connection Info --------------------
+
+/// What the server knows about the connection that a request arrived on.
+///
+/// Every adapter provides one, which [`HttpRequest::connection_info`] returns.
+/// It describes the direct connection only: a reverse proxy's `Forwarded` and
+/// `X-Forwarded-*` headers are never taken into account, since only the
+/// application knows whether it can trust them.
+///
+/// # Example
+///
+/// ```
+/// use uniroute::ConnectionInfo;
+///
+/// let connection = ConnectionInfo::new()
+///     .with_scheme(http::uri::Scheme::HTTPS)
+///     .with_peer_addr("203.0.113.7:52114".parse().unwrap());
+/// assert_eq!(connection.scheme, Some(http::uri::Scheme::HTTPS));
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ConnectionInfo {
+    /// Whether the connection uses `http` or `https`, if the server says.
+    pub scheme: Option<Scheme>,
+
+    /// The address that the server listens on, which can be a wildcard such as
+    /// `0.0.0.0`.
+    pub local_addr: Option<SocketAddr>,
+
+    /// The address of the peer that established the connection.
+    pub peer_addr: Option<SocketAddr>,
+}
+
+impl ConnectionInfo {
+    /// Creates a value that knows nothing about the connection.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Sets the scheme.
+    pub fn with_scheme(mut self, scheme: Scheme) -> Self {
+        self.scheme = Some(scheme);
+        self
+    }
+
+    /// Sets the address that the server listens on.
+    pub fn with_local_addr(mut self, address: SocketAddr) -> Self {
+        self.local_addr = Some(address);
+        self
+    }
+
+    /// Sets the address of the peer.
+    pub fn with_peer_addr(mut self, address: SocketAddr) -> Self {
+        self.peer_addr = Some(address);
+        self
+    }
+}
+
+// -------------------- HTTP Request --------------------
+
 /// Represents an incoming HTTP request.
 ///
 /// `HttpRequest` provides access to the HTTP request head, matched route
@@ -161,23 +224,18 @@ struct HttpRequestInner {
     match_info: RwLock<HashMap<String, String>>,
 
     /// The registered route pattern matched by this request.
-    match_pattern: RwLock<Option<String>>,
+    match_pattern: RwLock<Option<Arc<str>>>,
 }
 
 impl HttpRequest {
-    /// Creates a new request from its head, application data,
-    /// and matched route parameters.
-    ///
-    /// The request starts with an empty set of request-scoped extensions.
-    ///
-    /// This constructor is internal because requests are created by
-    /// Uniroute's request-processing pipeline.
+    /// Creates a new request that is not matched yet.
+    #[cfg(any(feature = "actix", feature = "axum", feature = "rocket", test))]
     pub(crate) fn new(
         head: RequestHead,
         app_data: Arc<Extensions>,
-        match_info: HashMap<String, String>,
+        extensions: Extensions,
     ) -> Self {
-        Self::from_parts(head, app_data, Extensions::default(), match_info, None)
+        Self::from_parts(head, app_data, extensions, HashMap::new(), None)
     }
 
     /// Creates a new request from all of its components.
@@ -191,7 +249,7 @@ impl HttpRequest {
         app_data: Arc<Extensions>,
         extensions: Extensions,
         match_info: HashMap<String, String>,
-        match_pattern: Option<String>,
+        match_pattern: Option<Arc<str>>,
     ) -> Self {
         Self {
             inner: Arc::new(HttpRequestInner {
@@ -294,7 +352,53 @@ impl HttpRequest {
             })
     }
 
+    /// Returns the host and the port of the request.
+    ///
+    /// Unlike [`host`](Self::host), the result has the same form wherever it
+    /// comes from: the URI's authority, or else the `Host` header. The port is
+    /// `None` if the client did not send one, which means the scheme's default.
+    ///
+    /// Returns `None` when neither source provides a valid host. The value is
+    /// chosen by the client, so do not trust it without checking it.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use uniroute::HttpRequest;
+    ///
+    /// fn port(request: &HttpRequest) -> Option<u16> {
+    ///     request.authority()?.port_u16()
+    /// }
+    /// ```
+    pub fn authority(&self) -> Option<Authority> {
+        let head = &self.inner.head;
+        let authority = match head.uri.authority() {
+            Some(authority) => authority.clone(),
+            None => Authority::try_from(head.headers.get(HOST)?.as_bytes()).ok()?,
+        };
+
+        // Neither source may contain credentials.
+        (!authority.host().is_empty() && !authority.as_str().contains('@')).then_some(authority)
+    }
+
+    /// Returns what the server knows about the connection.
+    ///
+    /// The adapters provide it as a request extension of type
+    /// [`ConnectionInfo`]. What they do not know is taken from the request head:
+    /// the peer address, and the scheme of the URI.
+    pub fn connection_info(&self) -> ConnectionInfo {
+        let head = &self.inner.head;
+        let mut connection = self.extension::<ConnectionInfo>().unwrap_or_default();
+        connection.scheme = connection.scheme.or_else(|| head.uri.scheme().cloned());
+        connection.peer_addr = connection.peer_addr.or(head.peer_addr);
+
+        connection
+    }
+
     /// Returns the scheme of the request URI, if available.
+    ///
+    /// Requests usually have none on HTTP/1.1. Use
+    /// [`connection_info`](Self::connection_info) for the connection's scheme.
     ///
     /// Examples include `http` and `https`. Returns `None` when the URI
     /// does not contain a scheme.
@@ -412,13 +516,14 @@ impl HttpRequest {
             .match_pattern
             .read()
             .expect("request match_pattern lock poisoned")
-            .clone()
+            .as_deref()
+            .map(str::to_owned)
     }
 
     /// Sets the matched route pattern.
     ///
     /// This is called internally by the request dispatcher.
-    pub(crate) fn set_match_pattern(&self, pattern: String) {
+    pub(crate) fn set_match_pattern(&self, pattern: Arc<str>) {
         *self
             .inner
             .match_pattern

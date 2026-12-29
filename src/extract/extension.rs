@@ -6,6 +6,8 @@ use std::{
 use super::Extract;
 use crate::{error::UnirouteError, request::HttpRequest, types::Payload};
 
+// -------------------- Extension --------------------
+
 /// Extracts a typed value from the request's extensions.
 ///
 /// Request extensions store typed values associated with an individual
@@ -75,7 +77,7 @@ impl<T> DerefMut for Extension<T> {
     }
 }
 
-// ----- Extract
+// -------------------- Extract --------------------
 
 /// Retrieves and clones a value from the request extensions.
 impl<T> Extract for Extension<T>

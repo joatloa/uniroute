@@ -1,6 +1,6 @@
 [package]
 name = "uniroute"
-version = "0.2.9"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.85"
 
@@ -74,14 +74,19 @@ tokio = { version = "1", features = ["macros", "net", "rt", "sync", "io-util"], 
 [dev-dependencies]
 criterion = { version = "0.5", features = ["async_tokio"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+futures-util = "0.3.34"
 tower = { version = "0.5", features = ["util"] }
 reqwest = { version = "0.13.5", features = ["json"] }
 
 [features]
 default = []
-actix = ["dep:actix-web", "dep:futures-util"]
+actix = ["dep:actix-web", "dep:tokio", "dep:futures-util"]
 axum = ["dep:axum", "dep:tokio", "dep:futures-util"]
 rocket = ["dep:rocket", "dep:tokio", "dep:futures-util"]
+
+[[bench]]
+name = "router"
+harness = false
 
 [[bench]]
 name = "adapters"
@@ -91,6 +96,10 @@ required-features = ["actix", "axum", "rocket"]
 [[test]]
 name = "router"
 path = "tests/router.rs"
+
+[[test]]
+name = "body_limit"
+path = "tests/body_limit.rs"
 
 [[test]]
 name = "handlers"

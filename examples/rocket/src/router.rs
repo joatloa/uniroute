@@ -5,6 +5,8 @@ use crate::{
     models::{self, Todo},
 };
 
+// -------------------- Application Data --------------------
+
 pub struct AppConfig {
     pub app_name: String,
     pub version: String,
@@ -13,6 +15,8 @@ pub struct AppConfig {
 pub struct TodoStore {
     pub todos: Vec<Todo>,
 }
+
+// -------------------- Router --------------------
 
 pub fn create_router() -> Router {
     Router::new()

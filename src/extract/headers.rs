@@ -7,6 +7,8 @@ use http::HeaderMap;
 
 use crate::{HttpRequest, error::UnirouteError, extract::Extract, types::Payload};
 
+// -------------------- Headers --------------------
+
 /// Extracts the complete HTTP header map from an incoming request.
 ///
 /// `Headers` provides access to all headers received with the request.
@@ -66,7 +68,7 @@ impl AsRef<HeaderMap> for Headers {
     }
 }
 
-// ----- Extract
+// -------------------- Extract --------------------
 
 /// Clones the request headers into a `Headers` value.
 impl Extract for Headers {

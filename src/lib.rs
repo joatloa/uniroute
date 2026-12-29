@@ -89,6 +89,7 @@
 //! The [`OpenApiConfig`] type configures the generated document and its
 //! built-in reference and JSON routes.
 
+pub(crate) mod body_limit;
 pub(crate) mod utils;
 
 // ---------- Adapters
@@ -114,8 +115,9 @@ pub use handler::Handler;
 /// Incoming HTTP request types.
 pub mod request;
 
-/// Framework-independent representation of an incoming HTTP request.
-pub use request::{HttpRequest, RequestHead};
+/// Framework-independent representation of an incoming HTTP request and its
+/// connection.
+pub use request::{ConnectionInfo, HttpRequest, RequestHead};
 
 // ---------- Responses
 
@@ -157,7 +159,7 @@ pub use types::{EitherBody, Extensions, OnRequest, Payload};
 pub mod error;
 
 /// Common error types and aliases.
-pub use error::{BoxError, Result, UnirouteError};
+pub use error::{BoxError, PayloadTooLarge, Result, UnirouteError};
 
 // ---------- OpenAPI
 

@@ -9,6 +9,8 @@ use bytes::Bytes;
 use super::Extract;
 use crate::{error::UnirouteError, request::HttpRequest, types::Payload};
 
+// -------------------- Json --------------------
+
 /// An extractor that reads and deserializes a JSON request body.
 ///
 /// `Json<T>` consumes the request payload and deserializes its contents into
@@ -79,7 +81,7 @@ impl<T> DerefMut for Json<T> {
     }
 }
 
-// ----- Extract
+// -------------------- Extract --------------------
 
 /// Reads the request body and deserializes it into `Json<T>`.
 impl<T> Extract for Json<T>

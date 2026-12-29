@@ -24,5 +24,7 @@ async fn main() -> std::io::Result<()> {
 
     println!("Listening on http://127.0.0.1:3000");
 
+    // Provides the peer address. When calling `axum::serve` directly, use
+    // `into_make_service_with_connect_info::<SocketAddr>()` instead.
     axum_adapter::serve(listener, app, router).await
 }

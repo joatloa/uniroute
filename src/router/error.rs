@@ -1,16 +1,19 @@
 use http::Method;
 
+// -------------------- Errors --------------------
+
 /// Errors that can occur while registering an endpoint with a [`crate::Router`].
 ///
 /// These errors are returned by [`crate::Router::endpoint`] and
 /// [`crate::Router::endpoints`] when an endpoint cannot be registered.
 #[derive(Debug, thiserror::Error)]
 pub enum RouteError {
-    /// An endpoint was registered without specifying any HTTP methods.
+    /// An endpoint was registered without any HTTP methods or without a handler.
     ///
     /// Every endpoint must specify at least one method through
-    /// [`crate::Endpoint::method`] or [`crate::Endpoint::methods`].
-    #[error("route has no HTTP methods: {0}")]
+    /// [`crate::Endpoint::method`] or [`crate::Endpoint::methods`], and a
+    /// handler through [`crate::Endpoint::handler`].
+    #[error("route has no HTTP methods or no handler: {0}")]
     NoMethods(String),
 
     /// A route already has a handler registered for the given method.

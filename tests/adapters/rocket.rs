@@ -1,8 +1,13 @@
+#[path = "common.rs"]
+mod common;
+
 use std::{net::TcpListener, time::Duration};
 
 use http::Method;
 use serde_json::{Value, json};
 use uniroute::{Endpoint, Router, adapters::rocket_adapter, extract::Json};
+
+// -------------------- Helpers --------------------
 
 async fn execute_request(
     router: Router,
@@ -80,6 +85,8 @@ async fn execute_request(
     result.expect("Rocket server did not become available")
 }
 
+// -------------------- Rocket Adapter --------------------
+
 #[tokio::test(flavor = "current_thread")]
 async fn rocket_adapter_translates_request_and_response() {
     // ----- Setup
@@ -122,4 +129,44 @@ async fn rocket_adapter_preserves_request_payload() {
     // ----- Verify Response
     assert_eq!(status, reqwest::StatusCode::OK);
     assert_eq!(body.as_ref(), br#"{"value":5}"#);
+}
+
+#[tokio::test]
+async fn rocket_adapter_works_over_a_connection() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+
+    let figment = rocket::Config::figment()
+        .merge(("address", "127.0.0.1"))
+        .merge(("port", port));
+    let (ready_sender, ready) = tokio::sync::oneshot::channel();
+    let rocket =
+        rocket::custom(figment).attach(rocket::fairing::AdHoc::on_liftoff("Ready", |rocket| {
+            Box::pin(async move {
+                let _ = ready_sender.send(rocket.shutdown());
+            })
+        }));
+    let server = tokio::spawn(rocket_adapter::serve(rocket, common::router()));
+    let shutdown = ready.await.unwrap();
+
+    // Rocket's default limit is 8 KiB.
+    common::check(port, 8192).await;
+
+    // A body that Rocket cuts off is not mistaken for a complete one.
+    let response = reqwest::Client::new()
+        .post(format!("http://127.0.0.1:{port}/stream"))
+        .body(vec![0; 8193])
+        .send()
+        .await
+        .unwrap();
+    assert!(
+        response
+            .bytes()
+            .await
+            .map_or(true, |body| body.len() <= 8192)
+    );
+
+    shutdown.notify();
+    server.await.unwrap().unwrap();
 }

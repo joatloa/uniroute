@@ -15,7 +15,9 @@ async fn shared_app_data_is_extracted() {
         .unwrap();
 
     // ----- Execute request
-    let body = test::call_and_read_body(&router, test::TestRequest::get().uri("/")).await.unwrap();
+    let body = test::call_and_read_body(&router, test::TestRequest::get().uri("/"))
+        .await
+        .unwrap();
 
     // ----- Verify Response
     assert_eq!(body.as_ref(), b"shared");

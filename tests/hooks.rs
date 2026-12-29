@@ -35,7 +35,9 @@ async fn on_request_can_continue() {
         .unwrap();
 
     // ----- Execute request
-    let body = test::call_and_read_body(&router, test::TestRequest::get().uri("/")).await.unwrap();
+    let body = test::call_and_read_body(&router, test::TestRequest::get().uri("/"))
+        .await
+        .unwrap();
 
     // ----- Verify Response
     assert_eq!(body.as_ref(), b"continued");
@@ -112,5 +114,8 @@ async fn on_error_converts_handler_error_to_response() {
 
     // ----- Verify Response
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(test::read_body(response).await.unwrap().as_ref(), b"handled");
+    assert_eq!(
+        test::read_body(response).await.unwrap().as_ref(),
+        b"handled"
+    );
 }

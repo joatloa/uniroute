@@ -6,6 +6,8 @@ use std::{
 use super::Extract;
 use crate::{error::UnirouteError, request::HttpRequest, types::Payload};
 
+// -------------------- Query --------------------
+
 /// Extracts and deserializes URL query parameters.
 ///
 /// `Query<T>` reads the query string from the request URI and deserializes
@@ -75,7 +77,7 @@ impl<T> DerefMut for Query<T> {
     }
 }
 
-// ----- Extract
+// -------------------- Extract --------------------
 
 /// Deserializes the request query string into `Query<T>`.
 impl<T> Extract for Query<T>

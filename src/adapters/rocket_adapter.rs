@@ -10,6 +10,8 @@
 //! to Uniroute. This allows the resulting [`Payload`] to satisfy Uniroute's
 //! `Send` requirement. The read is bounded by Rocket's `limits.bytes` limit,
 //! so configure that limit for the largest request body your API should accept.
+//! Rocket's default is only 8 KiB. A handler that reads a larger body gets the
+//! same error as for the [router's limit](Router::body_limit), which applies too.
 //!
 //! # Response body handling
 //!
@@ -21,13 +23,13 @@
 //! Uniroute body stream fails, copying stops; the adapter cannot replace the
 //! response with a new status after streaming has begun.
 
-use std::collections::HashMap;
+use std::net::SocketAddr;
 
-use bytes::Bytes;
 use futures_util::{StreamExt, stream};
 use http::{
     HeaderName, HeaderValue, Method,
     header::{CONNECTION, CONTENT_LENGTH, TE, TRAILER, TRANSFER_ENCODING, UPGRADE},
+    uri::Scheme,
 };
 use http_body::Frame;
 use http_body_util::{BodyExt, StreamBody};
@@ -37,9 +39,12 @@ use rocket::{
     http::{Method as RocketMethod, Status},
     route::{Handler, Outcome, Route},
 };
-use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
+use tokio::io::{AsyncWriteExt, DuplexStream};
 
-use crate::{HttpRequest, Router, error::UnirouteError, request::RequestHead, types::Payload};
+use crate::{
+    ConnectionInfo, Extensions, HttpRequest, PayloadTooLarge, Router, error::UnirouteError,
+    request::RequestHead, types::Payload,
+};
 
 /// Capacity of the Tokio duplex buffer used to stream response bodies.
 ///
@@ -118,19 +123,25 @@ impl RocketHandler {
         // ----- Request Body
         let limit = request.limits().get("bytes").unwrap_or(Limits::BYTES);
 
-        let mut reader = data.open(limit);
-        let mut bytes = Vec::new();
-
-        if reader.read_to_end(&mut bytes).await.is_err() {
+        let Ok(bytes) = data.open(limit).into_bytes().await else {
             return Outcome::Error(Status::BadRequest);
-        }
+        };
 
-        let payload: Payload = Box::pin(StreamBody::new(stream::once(async move {
-            Ok::<_, UnirouteError>(Frame::data(Bytes::from(bytes)))
-        })));
+        // Rocket cuts the body off at its limit, which must not go unnoticed.
+        let truncated = (!bytes.is_complete()).then(|| {
+            Err(UnirouteError::Extractor(Box::new(PayloadTooLarge::new(
+                usize::try_from(limit.as_u64()).unwrap_or(usize::MAX),
+            ))))
+        });
+        let frames = [Ok(Frame::data(bytes.into_inner().into()))]
+            .into_iter()
+            .chain(truncated);
+        let payload: Payload = Box::pin(StreamBody::new(stream::iter(frames)));
 
         // ----- Uniroute Request
-        let request = HttpRequest::new(head, self.router.inner.app_data.clone(), HashMap::new());
+        let mut extensions = Extensions::new();
+        extensions.insert(connection_info(request));
+        let request = HttpRequest::new(head, self.router.inner.app_data.clone(), extensions);
 
         // ----- Handle Request
         let response = match self.router.handle(request, payload).await {
@@ -242,6 +253,21 @@ fn request_head(request: &Request<'_>) -> Result<RequestHead, ()> {
         headers,
         peer_addr: request.remote(),
     })
+}
+
+/// Describes the connection as far as Rocket exposes it.
+fn connection_info(request: &Request<'_>) -> ConnectionInfo {
+    let config = request.rocket().config();
+
+    ConnectionInfo {
+        scheme: Some(if config.tls_enabled() {
+            Scheme::HTTPS
+        } else {
+            Scheme::HTTP
+        }),
+        local_addr: Some(SocketAddr::new(config.address, config.port)),
+        peer_addr: request.remote(),
+    }
 }
 
 // -------------------- Response Body --------------------

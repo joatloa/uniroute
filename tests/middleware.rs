@@ -76,7 +76,10 @@ async fn router_middleware_can_short_circuit() {
 
     // ----- Verify Response
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
-    assert_eq!(test::read_body(response).await.unwrap().as_ref(), b"blocked");
+    assert_eq!(
+        test::read_body(response).await.unwrap().as_ref(),
+        b"blocked"
+    );
 }
 
 #[tokio::test]

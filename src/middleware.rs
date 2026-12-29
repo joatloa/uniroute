@@ -11,7 +11,7 @@
 //! Middleware is composed in registration order, with each middleware
 //! wrapping the middleware registered after it.
 
-use std::{future::Future, pin::Pin};
+use std::{future::Future, pin::Pin, sync::Arc};
 
 use crate::{
     HttpRequest, HttpResponse, ToResponse,
@@ -19,6 +19,8 @@ use crate::{
     types::{BoxBody, Payload},
     utils::into_boxed_response,
 };
+
+// -------------------- Types --------------------
 
 /// The future returned by a middleware function.
 ///
@@ -30,13 +32,13 @@ use crate::{
 pub type MiddlewareFuture =
     Pin<Box<dyn Future<Output = Result<HttpResponse<BoxBody>, UnirouteError>> + Send>>;
 
-/// The internal function type used to represent the next middleware
-/// or terminal request handler.
-///
-/// The function takes ownership of the request and payload and returns
-/// a future resolving to an HTTP response.
-pub(crate) type MiddlewareFunction =
-    Box<dyn FnOnce(HttpRequest, Payload) -> MiddlewareFuture + Send>;
+/// The function that runs after the last middleware.
+pub(crate) type Terminal = Box<dyn FnOnce(HttpRequest, Payload) -> MiddlewareFuture + Send>;
+
+/// Middleware in registration order, shared by every request.
+pub(crate) type Middlewares = Arc<[Arc<dyn ErasedMiddleware>]>;
+
+// -------------------- Next --------------------
 
 /// Represents the continuation of the request-processing pipeline.
 ///
@@ -68,7 +70,10 @@ pub(crate) type MiddlewareFunction =
 /// }
 /// ```
 pub struct Next {
-    next: Option<MiddlewareFunction>,
+    middlewares: Middlewares,
+    /// The middleware to run next.
+    position: usize,
+    terminal: Terminal,
 }
 
 impl Next {
@@ -79,33 +84,33 @@ impl Next {
     ///
     /// This method consumes `self`, so the continuation cannot be called
     /// more than once.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the continuation has already been consumed. Under normal
-    /// use, this cannot occur because `Next` itself is consumed by this
-    /// method.
     pub async fn call(
         mut self,
         request: HttpRequest,
         payload: Payload,
     ) -> Result<HttpResponse<BoxBody>, UnirouteError> {
-        let next = self
-            .next
-            .take()
-            .expect("middleware continuation was already consumed");
+        let future = match self.middlewares.get(self.position).cloned() {
+            Some(middleware) => {
+                self.position += 1;
+                middleware.call(request, payload, self)
+            }
+            None => (self.terminal)(request, payload),
+        };
 
-        next(request, payload).await
+        future.await
     }
 
-    /// Creates a continuation for the supplied middleware function.
-    ///
-    /// This constructor is used internally when composing the middleware
-    /// pipeline.
-    pub(crate) fn new(next: MiddlewareFunction) -> Self {
-        Self { next: Some(next) }
+    /// Creates the continuation that runs every middleware, then `terminal`.
+    pub(crate) fn new(middlewares: Middlewares, terminal: Terminal) -> Self {
+        Self {
+            middlewares,
+            position: 0,
+            terminal,
+        }
     }
 }
+
+// -------------------- Type Erasure --------------------
 
 /// A type-erased middleware implementation.
 ///
@@ -119,18 +124,7 @@ pub(crate) trait ErasedMiddleware: Send + Sync {
     /// The middleware receives ownership of the request, payload, and
     /// continuation. It can call the continuation to proceed through
     /// the pipeline or return a response directly.
-    fn call(
-        self: Box<Self>,
-        request: HttpRequest,
-        payload: Payload,
-        next: Next,
-    ) -> MiddlewareFuture;
-
-    /// Creates a boxed clone of the middleware.
-    ///
-    /// This allows middleware implementations to be cloned without
-    /// knowing their concrete types.
-    fn clone_box(&self) -> Box<dyn ErasedMiddleware>;
+    fn call(&self, request: HttpRequest, payload: Payload, next: Next) -> MiddlewareFuture;
 }
 
 /// Adapts a middleware function to the erased middleware interface.
@@ -150,7 +144,7 @@ impl<F> MiddlewareAdapter<F> {
 
 impl<F, Fut, R> ErasedMiddleware for MiddlewareAdapter<F>
 where
-    F: FnOnce(HttpRequest, Payload, Next) -> Fut + Clone + Send + Sync + 'static,
+    F: Fn(HttpRequest, Payload, Next) -> Fut + Clone + Send + Sync + 'static,
     Fut: Future<Output = Result<R, UnirouteError>> + Send + 'static,
     R: ToResponse,
 {
@@ -158,23 +152,10 @@ where
     ///
     /// The middleware's response is converted into the common
     /// [`MiddlewareFuture`] type.
-    fn call(
-        self: Box<Self>,
-        request: HttpRequest,
-        payload: Payload,
-        next: Next,
-    ) -> MiddlewareFuture {
-        Box::pin(async move {
-            let response = (self.handler)(request, payload, next).await?;
-            Ok(into_boxed_response(response))
-        })
-    }
+    fn call(&self, request: HttpRequest, payload: Payload, next: Next) -> MiddlewareFuture {
+        let future = (self.handler)(request, payload, next);
 
-    /// Creates a boxed clone of this middleware adapter.
-    fn clone_box(&self) -> Box<dyn ErasedMiddleware> {
-        Box::new(Self {
-            handler: self.handler.clone(),
-        })
+        Box::pin(async move { Ok(into_boxed_response(future.await?)) })
     }
 }
 
@@ -185,47 +166,11 @@ where
 ///
 /// The function must be cloneable, thread-safe, and return a `Send`
 /// future producing a [`ToResponse`] value or [`UnirouteError`].
-pub(crate) fn erase_middleware<F, Fut, R>(handler: F) -> Box<dyn ErasedMiddleware>
+pub(crate) fn erase_middleware<F, Fut, R>(handler: F) -> Arc<dyn ErasedMiddleware>
 where
     F: Fn(HttpRequest, Payload, Next) -> Fut + Clone + Send + Sync + 'static,
     Fut: Future<Output = Result<R, UnirouteError>> + Send + 'static,
     R: ToResponse,
 {
-    Box::new(MiddlewareAdapter::new(handler))
-}
-
-/// Composes middleware around a terminal request-processing function.
-///
-/// Middleware is consumed in reverse order so that the first middleware
-/// in the input vector becomes the outermost middleware in the resulting
-/// pipeline.
-///
-/// Each middleware receives a [`Next`] continuation that invokes the
-/// middleware following it. The final continuation is the supplied
-/// request-processing function.
-///
-/// If a middleware does not invoke its continuation, subsequent
-/// middleware and the terminal function are not executed.
-///
-/// # Arguments
-///
-/// * `middlewares` - Middleware implementations in registration order.
-/// * `next` - The terminal request-processing function.
-///
-/// # Returns
-///
-/// A function representing the complete middleware pipeline.
-pub(crate) fn compose(
-    middlewares: Vec<Box<dyn ErasedMiddleware>>,
-    mut next: MiddlewareFunction,
-) -> MiddlewareFunction {
-    for middleware in middlewares.into_iter().rev() {
-        let continuation = next;
-
-        next = Box::new(move |request, payload| {
-            middleware.call(request, payload, Next::new(continuation))
-        });
-    }
-
-    next
+    Arc::new(MiddlewareAdapter::new(handler))
 }

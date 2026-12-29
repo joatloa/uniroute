@@ -5,6 +5,8 @@ use uniroute::{
     test,
 };
 
+// -------------------- Types --------------------
+
 #[derive(Deserialize)]
 struct Id {
     id: u64,
@@ -34,7 +36,9 @@ async fn extracts_path_parameters() {
         .unwrap();
 
     // ----- Execute request
-    let body = test::call_and_read_body(&router, test::TestRequest::get().uri("/users/73")).await.unwrap();
+    let body = test::call_and_read_body(&router, test::TestRequest::get().uri("/users/73"))
+        .await
+        .unwrap();
 
     // ----- Verify Response
     assert_eq!(body.as_ref(), b"73");
@@ -73,7 +77,9 @@ async fn extracts_query_parameters() {
         .unwrap();
 
     // ----- Execute request
-    let body = test::call_and_read_body(&router, test::TestRequest::get().uri("/search?page=4")).await.unwrap();
+    let body = test::call_and_read_body(&router, test::TestRequest::get().uri("/search?page=4"))
+        .await
+        .unwrap();
 
     // ----- Verify Response
     assert_eq!(body.as_ref(), b"4");
@@ -122,7 +128,9 @@ async fn extracts_headers() {
         test::TestRequest::get()
             .uri("/")
             .insert_header(("x-test", "present")),
-    ).await.unwrap();
+    )
+    .await
+    .unwrap();
 
     // ----- Verify Response
     assert_eq!(body.as_ref(), b"present");
@@ -145,7 +153,9 @@ async fn extracts_json_body() {
         test::TestRequest::post()
             .uri("/")
             .set_json(serde_json::json!({"name":"Ada"})),
-    ).await.unwrap();
+    )
+    .await
+    .unwrap();
 
     // ----- Verify Response
     assert_eq!(body.as_ref(), b"Ada");
@@ -199,7 +209,9 @@ async fn extracts_request_extension_inserted_by_middleware() {
         .unwrap();
 
     // ----- Execute request
-    let body = test::call_and_read_body(&router, test::TestRequest::get().uri("/")).await.unwrap();
+    let body = test::call_and_read_body(&router, test::TestRequest::get().uri("/"))
+        .await
+        .unwrap();
 
     // ----- Verify Response
     assert_eq!(body.as_ref(), b"from-middleware");
@@ -242,7 +254,9 @@ async fn option_extractor_swallows_inner_extraction_failure() {
         .unwrap();
 
     // ----- Execute request
-    let body = test::call_and_read_body(&router, test::TestRequest::get().uri("/optional")).await.unwrap();
+    let body = test::call_and_read_body(&router, test::TestRequest::get().uri("/optional"))
+        .await
+        .unwrap();
 
     // ----- Verify Response
     assert_eq!(body.as_ref(), b"none");
@@ -260,7 +274,9 @@ async fn result_extractor_preserves_inner_extraction_error() {
         .unwrap();
 
     // ----- Execute request
-    let body = test::call_and_read_body(&router, test::TestRequest::get().uri("/result?page=bad")).await.unwrap();
+    let body = test::call_and_read_body(&router, test::TestRequest::get().uri("/result?page=bad"))
+        .await
+        .unwrap();
 
     // ----- Verify Response
     assert_eq!(body.as_ref(), b"error");

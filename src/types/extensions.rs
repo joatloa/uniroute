@@ -6,6 +6,8 @@ use std::{
     sync::Arc,
 };
 
+// -------------------- Hasher --------------------
+
 /// A hasher for [`TypeId`] values.
 ///
 /// `TypeId` values are represented by `u64` hashes, so this hasher stores
@@ -30,6 +32,8 @@ impl Hasher for NoOpHasher {
         self.0
     }
 }
+
+// -------------------- Extensions --------------------
 
 /// A type map for storing request extensions.
 ///
@@ -166,6 +170,8 @@ impl fmt::Debug for Extensions {
         f.debug_struct("Extensions").finish()
     }
 }
+
+// -------------------- Tests --------------------
 
 #[cfg(test)]
 mod tests {

@@ -168,9 +168,10 @@ pub struct EndpointOptions {
 /// existing registration for the same path and method.
 pub struct Endpoint {
     pub(crate) path: String,
-    pub(crate) handler: Option<Box<dyn ErasedHandler>>,
-    pub(crate) middlewares: Vec<Box<dyn ErasedMiddleware>>,
+    pub(crate) handler: Option<Arc<dyn ErasedHandler>>,
+    pub(crate) middlewares: Vec<Arc<dyn ErasedMiddleware>>,
     pub(crate) options: EndpointOptions,
+    pub(crate) body_limit: Option<usize>,
     pub(crate) open_api: Option<OpenApiMetadata>,
     pub(crate) utoipa_path: Option<UtoipaPathMetadata>,
 }
@@ -198,6 +199,7 @@ impl Endpoint {
             path: path.into(),
             handler: None,
             options: EndpointOptions::default(),
+            body_limit: None,
             middlewares: Vec::new(),
             open_api: None,
             utoipa_path: None,
@@ -356,7 +358,7 @@ impl Endpoint {
         R::Body: Body<Data = Bytes> + Send + 'static,
         <R::Body as Body>::Error: Into<UnirouteError>,
     {
-        self.handler = Some(Box::new(HandlerAdapter::<F, Args>::new(handler)));
+        self.handler = Some(Arc::new(HandlerAdapter::<F, Args>::new(handler)));
         self
     }
 
@@ -401,6 +403,25 @@ impl Endpoint {
     /// ```
     pub fn methods(mut self, methods: impl IntoIterator<Item = Method>) -> Self {
         self.options.methods = methods.into_iter().collect();
+        self
+    }
+
+    /// Sets how many bytes of the request body can be read, instead of the
+    /// [router's limit](crate::Router::body_limit).
+    ///
+    /// It applies once the request is matched. Router middleware and on-request
+    /// hooks that read the body before that are held to the router's limit.
+    ///
+    /// ```
+    /// use uniroute::{Endpoint, Method};
+    ///
+    /// let upload = Endpoint::path("/avatar")
+    ///     .method(Method::PUT)
+    ///     .body_limit(10 * 1024 * 1024)
+    ///     .handler(|| async { "saved" });
+    /// ```
+    pub fn body_limit(mut self, bytes: usize) -> Self {
+        self.body_limit = Some(bytes);
         self
     }
 

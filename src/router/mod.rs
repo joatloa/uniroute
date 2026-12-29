@@ -66,12 +66,22 @@ mod error;
 /// Errors that can occur while registering routes.
 pub use error::RouteError;
 
+// ---------- Routes
+
+/// The registered routes.
+pub(crate) mod table;
+
+// ---------- Reference Page
+
+/// The built-in API reference page.
+pub(crate) mod reference;
+
 // ---------- Router
 
 mod router;
 
-/// Internal route representation and shared router configuration.
-pub(crate) use router::{RegisteredRoute, RouterInner};
+/// Shared router configuration.
+pub(crate) use router::RouterInner;
 
 /// The application router used to configure routes and request processing.
 pub use router::Router;

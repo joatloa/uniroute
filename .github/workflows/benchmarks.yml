@@ -1,0 +1,48 @@
+name: Benchmarks
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  checks: write
+
+jobs:
+  benchmark:
+    name: Benchmarks (${{ matrix.target }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [router, adapters]
+
+    env:
+      BENCHER_API_KEY: ${{ secrets.BENCHER_API_KEY }}
+
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - uses: bencherdev/bencher@main
+      - name: Run benchmarks
+        run: |
+          bencher run \
+            --project uniroute \
+            --key "$BENCHER_API_KEY" \
+            --branch "${{ github.ref_name }}" \
+            --testbed ubuntu-24.04 \
+            --adapter rust_criterion \
+            --threshold-measure latency \
+            --threshold-test t_test \
+            --threshold-max-sample-size 64 \
+            --threshold-upper-boundary 0.99 \
+            --thresholds-reset \
+            --err \
+            --github-actions "${{ secrets.GITHUB_TOKEN }}" \
+            "cargo bench --all-features --bench ${{ matrix.target }}"

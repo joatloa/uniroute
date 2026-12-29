@@ -1,6 +1,11 @@
+#[path = "common.rs"]
+mod common;
+
 use axum::Router as AxumRouter;
 use http::Method;
 use uniroute::{Endpoint, Router, adapters::axum_adapter, extract::Json};
+
+// -------------------- Axum Adapter --------------------
 
 #[tokio::test]
 async fn axum_adapter_translates_request_and_response() {
@@ -76,5 +81,16 @@ async fn axum_adapter_preserves_request_payload() {
     assert_eq!(status, reqwest::StatusCode::OK);
     assert_eq!(body.as_ref(), br#"{"value":5}"#);
 
+    server.abort();
+}
+
+#[tokio::test]
+async fn axum_adapter_works_over_a_connection() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let app = AxumRouter::new().fallback(axum_adapter::handler);
+    let server = tokio::spawn(axum_adapter::serve(listener, app, common::router()));
+
+    common::check(port, 3_000_000).await;
     server.abort();
 }

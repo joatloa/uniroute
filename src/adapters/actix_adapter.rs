@@ -8,11 +8,10 @@
 //!
 //! # Request body handling
 //!
-//! Actix's incoming payload is not `Send`. The adapter therefore reads the
-//! entire payload into an owned buffer before constructing Uniroute's `Send`-
-//! compatible [`Payload`]. This means the body is buffered in memory before
-//! Uniroute middleware and extractors run; apply request-size limits at the
-//! Actix/server boundary when accepting potentially large bodies.
+//! Actix's incoming payload is not `Send`, but Uniroute's [`Payload`] has to be.
+//! The adapter therefore reads the payload next to the router, in the same task,
+//! and passes the chunks on as the body is read. A body that is never read is not
+//! buffered, and the [router's limit](Router::body_limit) applies while reading.
 //!
 //! # Application data
 //!
@@ -20,25 +19,31 @@
 //! Handlers can access registered values through the [`Data`](crate::extract::Data)
 //! extractor.
 
-use std::collections::HashMap;
+use std::{
+    future::{Future, poll_fn},
+    pin::Pin,
+    task::Poll,
+};
 
 use actix_web::{
     HttpRequest as ActixHttpRequest, HttpResponse as ActixHttpResponse,
     error::ErrorInternalServerError, web,
 };
-use bytes::BytesMut;
+use bytes::Bytes;
 use futures_util::{StreamExt, stream};
+use http::uri::Scheme;
 use http_body::Frame;
 use http_body_util::{BodyExt, StreamBody};
+use tokio::sync::mpsc;
 
 use crate::{
-    HttpRequest, HttpResponse, Router,
+    ConnectionInfo, Extensions, HttpRequest, HttpResponse, Router,
     error::UnirouteError,
     request::RequestHead,
     types::{BoxBody, Payload},
 };
 
-// ----- Version Conversion
+// -------------------- Version Conversion --------------------
 
 /// Converts an Actix HTTP version into the corresponding `http` crate version.
 ///
@@ -54,17 +59,10 @@ fn from_actix_version(version: actix_web::http::Version) -> http::Version {
     }
 }
 
-// ----- Request Conversion
+// -------------------- Request Conversion --------------------
 
-/// Converts an Actix request and payload into Uniroute request components.
-///
-/// Request metadata is copied into Uniroute's [`RequestHead`]. The incoming
-/// payload is fully consumed and buffered so the resulting Uniroute
-/// [`Payload`] satisfies its `Send` requirement.
-async fn into_request(
-    request: ActixHttpRequest,
-    payload: web::Payload,
-) -> crate::error::Result<(RequestHead, Payload)> {
+/// Copies an Actix request's metadata into Uniroute's [`RequestHead`].
+fn request_head(request: &ActixHttpRequest) -> crate::error::Result<RequestHead> {
     let method = http::Method::from_bytes(request.method().as_str().as_bytes())
         .map_err(|err| UnirouteError::Internal(Box::new(err)))?;
 
@@ -86,40 +84,82 @@ async fn into_request(
         headers.append(name, value);
     }
 
-    let head = RequestHead {
+    Ok(RequestHead {
         method,
         uri,
         version: from_actix_version(request.version()),
         headers,
         peer_addr: request.peer_addr(),
-    };
-
-    // Actix's payload is not Send, so consume it before creating
-    // Uniroute's Send-compatible payload.
-    let mut actix_payload = payload.into_inner();
-    let mut body = BytesMut::new();
-
-    while let Some(chunk) = actix_payload.next().await {
-        let chunk = chunk.map_err(|err| UnirouteError::Body(Box::new(err)))?;
-        body.extend_from_slice(&chunk);
-    }
-
-    let body = body.freeze();
-
-    let payload: Payload = Box::pin(StreamBody::new(stream::once(async move {
-        Ok::<_, UnirouteError>(Frame::data(body))
-    })));
-
-    Ok((head, payload))
+    })
 }
 
-// ----- Response Conversion
+/// Describes the connection. Actix's own `connection_info` is not used, since it
+/// trusts forwarding headers.
+fn connection_info(request: &ActixHttpRequest) -> ConnectionInfo {
+    let config = request.app_config();
+
+    ConnectionInfo {
+        scheme: Some(if config.secure() {
+            Scheme::HTTPS
+        } else {
+            Scheme::HTTP
+        }),
+        local_addr: Some(config.local_addr()),
+        peer_addr: request.peer_addr(),
+    }
+}
+
+// -------------------- Request Body --------------------
+
+/// Reads the Actix payload for as long as something receives it.
+type Pump = Pin<Box<dyn Future<Output = ()>>>;
+
+/// Splits an Actix payload into a `Send` body and the future that feeds it.
+fn split_payload(payload: web::Payload) -> (Payload, Pump) {
+    let (sender, receiver) = mpsc::channel::<Result<Bytes, UnirouteError>>(1);
+
+    let pump = async move {
+        let mut payload = payload.into_inner();
+        // Waits for room first, so at most one chunk is read ahead.
+        while let Ok(permit) = sender.reserve().await {
+            match payload.next().await {
+                Some(chunk) => {
+                    permit.send(chunk.map_err(|error| UnirouteError::Body(Box::new(error))));
+                }
+                None => break,
+            }
+        }
+    };
+    let chunks = stream::unfold(receiver, |mut receiver| async move {
+        let chunk = receiver.recv().await?;
+        Some((chunk.map(Frame::data), receiver))
+    });
+
+    (Box::pin(StreamBody::new(chunks)), Box::pin(pump))
+}
+
+/// Polls the pump. It is dropped once it is done.
+fn poll_pump(pump: &mut Option<Pump>, cx: &mut std::task::Context<'_>) {
+    let is_done = pump
+        .as_mut()
+        .is_some_and(|running| running.as_mut().poll(cx).is_ready());
+    if is_done {
+        *pump = None;
+    }
+}
+
+// -------------------- Response Conversion --------------------
 
 /// Converts a Uniroute response into an Actix response.
 ///
 /// The response status and headers are copied, and the Uniroute response
-/// body is exposed to Actix as a streaming response body.
-fn into_actix_response(response: HttpResponse<BoxBody>) -> actix_web::Result<ActixHttpResponse> {
+/// body is exposed to Actix as a streaming response body. The pump keeps running
+/// with it, for responses that are produced while reading the request.
+fn into_actix_response(
+    response: HttpResponse<BoxBody>,
+    is_head: bool,
+    mut pump: Option<Pump>,
+) -> actix_web::Result<ActixHttpResponse> {
     let (parts, body) = response.into_inner().into_parts();
 
     let status = actix_web::http::StatusCode::from_u16(parts.status.as_u16())
@@ -131,14 +171,27 @@ fn into_actix_response(response: HttpResponse<BoxBody>) -> actix_web::Result<Act
         builder.append_header((name.as_str(), value.as_bytes()));
     }
 
-    let stream = body
+    // Actix replaces the length of streamed bodies, unless it is told here.
+    let length = parts
+        .headers
+        .get(http::header::CONTENT_LENGTH)
+        .filter(|_| is_head)
+        .and_then(|length| length.to_str().ok()?.parse().ok());
+    if let Some(length) = length {
+        builder.no_chunking(length);
+    }
+
+    let mut body = body
         .into_data_stream()
         .map(|chunk| chunk.map_err(ErrorInternalServerError));
 
-    Ok(builder.streaming(stream))
+    Ok(builder.streaming(stream::poll_fn(move |cx| {
+        poll_pump(&mut pump, cx);
+        body.poll_next_unpin(cx)
+    })))
 }
 
-// ----- Actix Handler
+// -------------------- Actix Handler --------------------
 
 /// Handles an incoming Actix request using a Uniroute router.
 ///
@@ -158,8 +211,6 @@ fn into_actix_response(response: HttpResponse<BoxBody>) -> actix_web::Result<Act
 ///
 /// Actix's native routes are evaluated before its default service, so this
 /// adapter normally receives only requests not handled by a native route.
-/// The request body is fully buffered before dispatch because Actix's
-/// payload type is not `Send`.
 ///
 /// # Example
 ///
@@ -191,18 +242,24 @@ pub async fn handler(
     request: ActixHttpRequest,
     payload: web::Payload,
 ) -> actix_web::Result<ActixHttpResponse> {
-    let (parts, payload) = into_request(request, payload)
-        .await
-        .map_err(ErrorInternalServerError)?;
+    let head = request_head(&request).map_err(ErrorInternalServerError)?;
+    let is_head = head.method == http::Method::HEAD;
+    let mut extensions = Extensions::new();
+    extensions.insert(connection_info(&request));
+    let request = HttpRequest::new(head, router.inner.app_data.clone(), extensions);
 
-    let request = HttpRequest::new(parts, router.inner.app_data.clone(), HashMap::new());
+    let (payload, pump) = split_payload(payload);
+    let mut pump = Some(pump);
+    let mut response = std::pin::pin!(router.handle(request, payload));
+    let response = poll_fn(|cx| -> Poll<_> {
+        poll_pump(&mut pump, cx);
+        response.as_mut().poll(cx)
+    })
+    .await
+    .map_err(ErrorInternalServerError)?;
 
-    match router
-        .handle(request, payload)
-        .await
-        .map_err(ErrorInternalServerError)?
-    {
-        Some(response) => into_actix_response(response),
+    match response {
+        Some(response) => into_actix_response(response, is_head, pump),
         None => Ok(ActixHttpResponse::NotFound().finish()),
     }
 }

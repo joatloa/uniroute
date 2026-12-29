@@ -14,7 +14,9 @@ async fn supports_zero_argument_handler() {
         .unwrap();
 
     // ----- Execute request
-    let body = test::call_and_read_body(&router, test::TestRequest::get().uri("/")).await.unwrap();
+    let body = test::call_and_read_body(&router, test::TestRequest::get().uri("/"))
+        .await
+        .unwrap();
 
     // ----- Verify Response
     assert_eq!(body.as_ref(), b"zero");
@@ -53,7 +55,9 @@ async fn supports_tuple_extractors() {
         .unwrap();
 
     // ----- Execute request
-    let body = test::call_and_read_body(&router, test::TestRequest::get().uri("/tuple")).await.unwrap();
+    let body = test::call_and_read_body(&router, test::TestRequest::get().uri("/tuple"))
+        .await
+        .unwrap();
 
     // ----- Verify Response
     assert_eq!(body.as_ref(), b"GET /tuple");
@@ -102,7 +106,9 @@ async fn supports_twelve_extractor_arguments() {
         .unwrap();
 
     // ----- Execute request
-    let body = test::call_and_read_body(&router, test::TestRequest::get().uri("/many")).await.unwrap();
+    let body = test::call_and_read_body(&router, test::TestRequest::get().uri("/many"))
+        .await
+        .unwrap();
 
     // ----- Verify Response
     assert_eq!(body.as_ref(), b"12");

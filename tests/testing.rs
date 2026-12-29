@@ -71,7 +71,7 @@ async fn unmatched_path_and_method_use_router_dispatch() {
         .await
         .unwrap();
     assert_eq!(wrong_method.status(), StatusCode::METHOD_NOT_ALLOWED);
-    assert_eq!(wrong_method.headers()["allow"], "GET");
+    assert_eq!(wrong_method.headers()["allow"], "GET, HEAD");
 }
 
 #[tokio::test]

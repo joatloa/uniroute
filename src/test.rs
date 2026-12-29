@@ -34,7 +34,7 @@
 //! # }
 //! ```
 
-use std::collections::HashMap;
+use std::{collections::HashMap, net::SocketAddr};
 
 use bytes::Bytes;
 use http::{Method, Uri};
@@ -46,6 +46,8 @@ use crate::{
     Extensions, HttpRequest, HttpResponse, Payload, RequestHead, Router, UnirouteError,
     header::{CONTENT_TYPE, HeaderValue, TryIntoHeaderPair},
 };
+
+// -------------------- Test Request --------------------
 
 /// A builder for requests used in tests.
 ///
@@ -181,6 +183,14 @@ impl TestRequest {
         self
     }
 
+    // ----- Connection
+
+    /// Sets the address of the peer that sends the request.
+    pub fn peer_addr(mut self, address: SocketAddr) -> Self {
+        self.head.peer_addr = Some(address);
+        self
+    }
+
     // ----- Extensions
 
     /// Inserts a request extension, replacing any value of the same type.
@@ -244,6 +254,8 @@ impl TestRequest {
         self.error.get_or_insert(error);
     }
 }
+
+// -------------------- Helpers --------------------
 
 /// Sends a [`TestRequest`] through a router and returns the response.
 ///

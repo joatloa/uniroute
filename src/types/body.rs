@@ -14,6 +14,8 @@ use http_body::{Body, Frame};
 
 use crate::error::UnirouteError;
 
+// -------------------- Body Types --------------------
+
 /// The body of an incoming HTTP request.
 ///
 /// `Payload` erases the concrete body type supplied by an HTTP adapter and
@@ -36,6 +38,8 @@ pub type Payload = Pin<Box<dyn Body<Data = Bytes, Error = UnirouteError> + Send>
 /// Body data is represented as [`Bytes`], and body errors are represented
 /// as [`UnirouteError`]. The body must be `Send`.
 pub type BoxBody = Pin<Box<dyn Body<Data = Bytes, Error = UnirouteError> + Send>>;
+
+// -------------------- Either Body --------------------
 
 /// A body that can contain one of two different concrete body types.
 ///

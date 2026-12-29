@@ -7,6 +7,8 @@
 
 use std::convert::Infallible;
 
+// -------------------- Errors --------------------
+
 /// The error type used throughout Uniroute.
 ///
 /// `UnirouteError` provides a common representation for failures in request
@@ -108,6 +110,54 @@ pub enum UnirouteError {
     Internal(#[source] BoxError),
 }
 
+impl UnirouteError {
+    /// Returns the wrapped error if it is an `E`.
+    ///
+    /// ```
+    /// use uniroute::{PayloadTooLarge, StatusCode, UnirouteError};
+    ///
+    /// fn status(error: &UnirouteError) -> StatusCode {
+    ///     match error.downcast_ref::<PayloadTooLarge>() {
+    ///         Some(_) => StatusCode::PAYLOAD_TOO_LARGE,
+    ///         None => StatusCode::INTERNAL_SERVER_ERROR,
+    ///     }
+    /// }
+    /// ```
+    pub fn downcast_ref<E: std::error::Error + 'static>(&self) -> Option<&E> {
+        std::error::Error::source(self)?.downcast_ref()
+    }
+}
+
+// -------------------- Payload Too Large --------------------
+
+/// The request body is larger than the router or the endpoint allows.
+///
+/// Reading such a body fails with [`UnirouteError::Extractor`], which wraps this
+/// error. Use [`UnirouteError::downcast_ref`] to recognize it in
+/// [`Router::on_error`](crate::Router::on_error). Without an error handler, the
+/// router answers `413 Payload Too Large`.
+///
+/// See [`Router::body_limit`](crate::Router::body_limit) and
+/// [`Endpoint::body_limit`](crate::Endpoint::body_limit).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the request body is larger than {limit} bytes")]
+pub struct PayloadTooLarge {
+    limit: usize,
+}
+
+impl PayloadTooLarge {
+    pub(crate) fn new(limit: usize) -> Self {
+        Self { limit }
+    }
+
+    /// The limit that was exceeded, in bytes.
+    pub fn limit(&self) -> usize {
+        self.limit
+    }
+}
+
+// -------------------- Conversions --------------------
+
 impl From<Infallible> for UnirouteError {
     /// Converts an uninhabited value into `UnirouteError`.
     ///
@@ -119,6 +169,8 @@ impl From<Infallible> for UnirouteError {
         match value {}
     }
 }
+
+// -------------------- Type Aliases --------------------
 
 /// A result type that uses [`UnirouteError`] as its error type.
 ///

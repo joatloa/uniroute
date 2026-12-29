@@ -6,6 +6,8 @@ use http_body_util::{BodyExt, Full};
 
 use crate::{UnirouteError, types::BoxBody};
 
+// -------------------- Response --------------------
+
 /// Uniroute's HTTP response wrapper.
 ///
 /// `HttpResponse` wraps [`http::Response`] and retains an optional originating
@@ -92,6 +94,7 @@ pub struct HttpResponse<B = BoxBody> {
 }
 
 impl HttpResponse<BoxBody> {
+    // ----- Construction
     /// Constructs a response with the given status code and an empty body.
     ///
     /// The response is initialized without an associated error.
@@ -215,6 +218,7 @@ impl<B> HttpResponse<B> {
         &mut self.res
     }
 
+    // ----- Error
     /// Returns the originating error associated with this response.
     ///
     /// Returns `None` when the response was created without an error.
@@ -239,6 +243,7 @@ impl<B> HttpResponse<B> {
         self.error.as_ref()
     }
 
+    // ----- Head
     /// Returns the response status code.
     ///
     /// # Examples
@@ -314,6 +319,7 @@ impl<B> HttpResponse<B> {
         self.res.version_mut()
     }
 
+    // ----- Cookies
     /// Returns an iterator over cookies set by this response.
     ///
     /// Each `Set-Cookie` header is parsed independently. Headers that
@@ -453,6 +459,7 @@ impl<B> HttpResponse<B> {
         removed
     }
 
+    // ----- Body
     /// Returns a shared reference to the response body.
     ///
     /// The returned reference has the concrete body type `B`.
@@ -642,6 +649,7 @@ impl<B> HttpResponse<B> {
         }
     }
 
+    // ----- Extensions
     /// Returns a shared reference to the response extensions.
     ///
     /// Extensions provide a type-based storage mechanism for response-local
@@ -660,6 +668,8 @@ impl<B> HttpResponse<B> {
         self.res.extensions_mut()
     }
 }
+
+// -------------------- Conversions --------------------
 
 /// Wraps an [`http::Response`] in an [`HttpResponse`].
 ///
