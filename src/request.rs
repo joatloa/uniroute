@@ -14,7 +14,7 @@
 use std::{
     collections::HashMap,
     net::SocketAddr,
-    sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard},
+    sync::{Arc, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard},
 };
 
 use cookie::Cookie;
@@ -225,6 +225,10 @@ struct HttpRequestInner {
 
     /// The registered route pattern matched by this request.
     match_pattern: RwLock<Option<Arc<str>>>,
+
+    /// The registered route pattern that the path belongs to, found before
+    /// router middleware runs.
+    route_pattern: OnceLock<Arc<str>>,
 }
 
 impl HttpRequest {
@@ -258,6 +262,7 @@ impl HttpRequest {
                 app_data,
                 match_info: RwLock::new(match_info),
                 match_pattern: RwLock::new(match_pattern),
+                route_pattern: OnceLock::new(),
             }),
         }
     }
@@ -538,6 +543,36 @@ impl HttpRequest {
             .match_pattern
             .write()
             .expect("request match_pattern lock poisoned") = Some(pattern);
+    }
+
+    /// Returns the registered route pattern that the request path belongs to.
+    ///
+    /// Unlike [`match_pattern`](Self::match_pattern), this is already known in
+    /// router middleware, which runs before the request is dispatched. That
+    /// makes it suitable for grouping requests by route, for example in rate
+    /// limits or metrics, where raw paths would create a group per parameter.
+    ///
+    /// The method is not considered, so a request that is about to receive a
+    /// `405` has a pattern too. Returns `None` when no registered route has
+    /// this path, which includes the built-in OpenAPI routes.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use uniroute::HttpRequest;
+    ///
+    /// fn metric_label(request: &HttpRequest) -> &str {
+    ///     request.route_pattern().unwrap_or("unknown")
+    /// }
+    /// ```
+    pub fn route_pattern(&self) -> Option<&str> {
+        self.inner.route_pattern.get().map(|pattern| &**pattern)
+    }
+
+    /// Records the pattern that the path belongs to.
+    pub(crate) fn set_route_pattern(&self, pattern: Arc<str>) {
+        // The path never changes, so neither does the first answer.
+        let _ = self.inner.route_pattern.set(pattern);
     }
 
     // ----- Cookies

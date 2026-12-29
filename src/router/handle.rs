@@ -28,6 +28,10 @@ pub(crate) async fn handle_request(
     request: HttpRequest,
     payload: Payload,
 ) -> Result<Option<HttpResponse<BoxBody>>, UnirouteError> {
+    if let Some(pattern) = inner.routes.pattern(request.path()) {
+        request.set_route_pattern(Arc::clone(pattern));
+    }
+
     let error_request = request.clone();
 
     let limit = BodyLimit::new(inner.body_limit.unwrap_or(DEFAULT_BODY_LIMIT));

@@ -494,6 +494,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 Register middleware on `Router` to wrap the whole dispatch pipeline, including generated `404` and `405` responses. Register it on `Endpoint` to run only after that endpoint has matched. Middleware runs in registration order on the request path and in reverse order as the response returns.
 
+Router middleware runs before matching, so path parameters are not available there. `HttpRequest::route_pattern` already is: it returns the registered pattern of the path, such as `/users/{id}`, or `None` for an unknown path.
+
 ## Request and response hooks
 
 Hooks provide lifecycle points that are different from middleware:

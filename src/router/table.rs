@@ -55,6 +55,13 @@ impl RouteTable {
         Some((&self.routes[*matched.value].1, matched.params))
     }
 
+    /// Returns the pattern that matches a request path, whatever its method.
+    pub(crate) fn pattern(&self, path: &str) -> Option<&Arc<str>> {
+        let matched = self.matcher.at(path).ok()?;
+
+        Some(&self.routes[*matched.value].0)
+    }
+
     /// Adds a route for every method.
     ///
     /// Nothing is added if this fails, because a method is taken or because the

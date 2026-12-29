@@ -88,3 +88,29 @@ async fn match_info_is_available_after_matching() {
     // ----- Verify Response
     assert_eq!(body.unwrap(), "GET /users/{id}");
 }
+
+#[tokio::test]
+async fn route_pattern_is_available_in_router_middleware() {
+    for (method, path, expected) in [
+        (Method::GET, "/users/7", Some("/users/{id}")),
+        (Method::GET, "/users/8?a=b", Some("/users/{id}")),
+        (Method::DELETE, "/users/7", Some("/users/{id}")),
+        (Method::GET, "/users/7/posts", None),
+    ] {
+        // ----- Setup
+        let router = Router::new()
+            .endpoint(named(Method::GET, "/users/{id}"))
+            .unwrap()
+            .middleware(move |request, payload, next| async move {
+                assert_eq!(request.route_pattern(), expected);
+                assert_eq!(request.match_pattern(), None);
+                next.call(request, payload).await
+            });
+
+        // ----- Execute Request
+        let request = test::TestRequest::get().method(method).uri(path);
+
+        // ----- Verify Response
+        assert!(test::call_service(&router, request).await.is_ok());
+    }
+}

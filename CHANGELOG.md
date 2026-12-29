@@ -27,6 +27,7 @@
 
 - `ConnectionInfo` and `HttpRequest::connection_info`: the scheme, local address and peer address of the connection.
 - `HttpRequest::authority`: the host and port, in one form.
+- `HttpRequest::route_pattern`: the registered pattern of the path, which router middleware can already read.
 - Axum: the peer address, which `axum_adapter::serve` now provides.
 - `Router::nest` and `Router::merge`.
 - `Router::add_endpoint`, `add_endpoints`, `add_middleware` and `add_app_data`, for borrowed routers.
