@@ -269,6 +269,7 @@ fn spawn_rocket_adapter_server() -> SocketAddr {
 }
 
 // -------------------- Single Request Benchmarks --------------------
+#[allow(clippy::too_many_arguments)]
 fn adapter_comparison(
     c: &mut Criterion,
     runtime: &Runtime,
@@ -358,6 +359,7 @@ fn adapter_comparison(
     group.finish();
 }
 
+#[allow(clippy::too_many_arguments)]
 fn json_comparison(
     c: &mut Criterion,
     runtime: &Runtime,

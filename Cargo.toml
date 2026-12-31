@@ -79,6 +79,10 @@ futures-util = "0.3.34"
 tower = { version = "0.5", features = ["util"] }
 reqwest = { version = "0.13.5", features = ["json"] }
 
+[lints.clippy]
+# `router::router` and `response::response` hold the type that their module is named after.
+module_inception = "allow"
+
 [features]
 default = []
 actix = ["dep:actix-web", "dep:tokio", "dep:futures-util"]

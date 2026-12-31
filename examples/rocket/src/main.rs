@@ -6,6 +6,7 @@ mod models;
 mod router;
 
 #[rocket::main]
+#[allow(clippy::result_large_err)]
 async fn main() -> Result<(), rocket::Error> {
     // ----- Uniroute Router
     let uniroute = router::create_router();

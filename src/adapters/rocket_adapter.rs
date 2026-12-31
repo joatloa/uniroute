@@ -89,6 +89,7 @@ use crate::{
 /// rocket_adapter::serve(build(), router).await?;
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
+#[allow(clippy::result_large_err, reason = "the error is Rocket's")]
 pub async fn serve(rocket: Rocket<Build>, router: Router) -> Result<Rocket<Ignite>, rocket::Error> {
     let rocket = rocket.mount("/", fallback_routes(router));
 

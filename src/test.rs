@@ -239,7 +239,7 @@ impl TestRequest {
     /// # Errors
     ///
     /// Returns the first error stored while building the request.
-    fn to_request(self) -> Result<(RequestHead, Extensions, Payload), UnirouteError> {
+    fn into_request(self) -> Result<(RequestHead, Extensions, Payload), UnirouteError> {
         if let Some(error) = self.error {
             return Err(error);
         }
@@ -295,7 +295,7 @@ pub async fn call_service(
     router: &Router,
     request: TestRequest,
 ) -> Result<HttpResponse, UnirouteError> {
-    let (head, extensions, payload) = request.to_request()?;
+    let (head, extensions, payload) = request.into_request()?;
 
     let request = HttpRequest::from_parts(
         head,
@@ -379,7 +379,6 @@ pub async fn read_body(response: HttpResponse) -> Result<Bytes, UnirouteError> {
         .collect()
         .await
         .map(|body| body.to_bytes())
-        .map_err(UnirouteError::from)
 }
 
 /// Collects the response body and deserializes it as JSON.

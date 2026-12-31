@@ -28,7 +28,7 @@ use crate::{
     )
 )]
 pub async fn health(config: Data<AppConfig>) -> HttpResponse {
-    HttpResponse::Ok().json(&serde_json::json!({
+    HttpResponse::Ok().json(serde_json::json!({
         "status": "ok",
         "app": config.app_name,
         "version": config.version,
@@ -81,13 +81,13 @@ pub struct TodoPath {
 )]
 pub async fn get_todo(Path(path): Path<TodoPath>, store: Data<TodoStore>) -> HttpResponse {
     match store.todos.iter().find(|todo| todo.id == path.id) {
-        Some(todo) => HttpResponse::Ok().json(&serde_json::json!({
+        Some(todo) => HttpResponse::Ok().json(serde_json::json!({
             "id": todo.id,
             "title": todo.title,
             "completed": todo.completed,
         })),
 
-        None => HttpResponse::NotFound().json(&serde_json::json!({
+        None => HttpResponse::NotFound().json(serde_json::json!({
             "error": "Todo not found",
         })),
     }

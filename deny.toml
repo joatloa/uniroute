@@ -1,0 +1,29 @@
+# Which dependencies are accepted. Checked in CI with `cargo deny check`.
+
+[advisories]
+# Check whether these are still needed when updating dependencies.
+ignore = [
+    { id = "RUSTSEC-2026-0258", reason = "Actix Web 4 requires this version of h2" },
+    { id = "RUSTSEC-2026-0594", reason = "only for private cookies in processes that fork. Actix Web 4 requires this version" },
+]
+
+[licenses]
+allow = [
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "MIT",
+    "Unicode-3.0",
+    "Zlib",
+]
+private = { ignore = true }
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

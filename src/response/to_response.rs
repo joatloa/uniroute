@@ -294,7 +294,7 @@ macro_rules! impl_string_responder {
 
 impl_string_responder!(String, Bytes::from);
 
-impl<'a> ToResponse for &'a str {
+impl ToResponse for &str {
     type Body = FullBody;
 
     #[inline]
