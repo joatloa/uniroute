@@ -142,9 +142,8 @@ impl RocketHandler {
         let payload: Payload = Box::pin(StreamBody::new(stream::iter(frames)));
 
         // ----- Uniroute Request
-        let mut extensions = Extensions::new();
-        extensions.insert(connection_info(request));
-        let request = HttpRequest::new(head, self.router.inner.app_data.clone(), extensions);
+        let app_data = self.router.inner.app_data.clone();
+        let request = HttpRequest::new(head, app_data, Extensions::new());
 
         // ----- Handle Request
         let response = match self.router.handle(request, payload).await {
@@ -251,7 +250,7 @@ fn request_head(request: &Request<'_>) -> Result<RequestHead, ()> {
         uri,
         version: http::Version::HTTP_11,
         headers,
-        peer_addr: request.remote(),
+        connection: connection_info(request),
     })
 }
 

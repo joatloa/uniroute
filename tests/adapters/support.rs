@@ -9,7 +9,7 @@ use tokio::{
 };
 use uniroute::{
     Cookie, Endpoint, HttpRequest, HttpResponse, Method, PayloadTooLarge, Router, UnirouteError,
-    extract::Json,
+    extract::{Data, Json},
 };
 
 use crate::common::TakePayload;
@@ -58,7 +58,7 @@ macro_rules! adapter_tests {
         }
 
         #[tokio::test]
-        async fn unhandled_errors_are_internal_server_errors() {
+        async fn unhandled_errors_have_a_status_but_no_details() {
             let server = start($crate::support::failing_router()).await;
             $crate::support::check_errors(server.port).await;
             server.stop().await;
@@ -87,7 +87,7 @@ pub fn router() -> Router {
                 assert_eq!(connection.peer_addr, request.peer_addr());
                 format!(
                     "{} {} {}",
-                    connection.scheme.unwrap(),
+                    connection.scheme.as_ref().unwrap(),
                     connection.local_addr.unwrap().port(),
                     connection.peer_addr.unwrap().ip(),
                 )
@@ -140,6 +140,12 @@ pub fn failing_router() -> Router {
             Endpoint::path("/json")
                 .method(Method::POST)
                 .handler(|_: Json<String>| async { "unreachable" }),
+        )
+        .unwrap()
+        .endpoint(
+            Endpoint::path("/missing-data")
+                .method(Method::POST)
+                .handler(|_: Data<u32>| async { "unreachable" }),
         )
         .unwrap()
         .endpoint(
@@ -261,14 +267,16 @@ pub async fn check_aborted_requests(port: u16) {
 }
 
 pub async fn check_errors(port: u16) {
-    let request = reqwest::Client::new()
-        .post(url(port, "/json"))
-        .body("not json");
-    let response = request.send().await.unwrap();
+    for (path, status) in [("/json", 400), ("/missing-data", 500)] {
+        let request = reqwest::Client::new()
+            .post(url(port, path))
+            .body("not json");
+        let response = request.send().await.unwrap();
 
-    // The error is not shown to the client.
-    assert_eq!(response.status(), 500);
-    assert!(!response.text().await.unwrap().contains("extractor"));
+        // The error is not shown to the client.
+        assert_eq!(response.status(), status, "{path}");
+        assert!(!response.text().await.unwrap().contains("error:"));
+    }
 }
 
 pub async fn check_broken_responses(port: u16) {

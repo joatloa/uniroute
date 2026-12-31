@@ -336,25 +336,18 @@ impl Router {
         self
     }
 
-    /// Registers an asynchronous hook that runs after a route handler
-    /// successfully produces a response.
+    /// Registers an asynchronous hook that runs once for every response,
+    /// right before the router returns it.
     ///
-    /// The hook receives the response and the request that produced it,
-    /// and must return the response that should continue through the
-    /// response pipeline. The returned value can be any type implementing
-    /// [`ToResponse`].
+    /// The hook receives the response and the request, and returns the
+    /// response to send. The returned value can be any type implementing
+    /// [`ToResponse`]. The body of a response to `HEAD` is dropped afterwards.
     ///
-    /// The hook runs before the response travels back through endpoint
-    /// middleware and router-level middleware.
-    ///
-    /// It is not called when:
-    ///
-    /// - No route matches the request path.
-    /// - The path matches but the HTTP method is not registered.
-    /// - An on-request hook returns an early response.
-    /// - The request targets a built-in OpenAPI endpoint.
-    /// - An earlier stage, such as middleware or argument extraction,
-    ///   propagates a pipeline error.
+    /// It runs after all middleware, wherever the response comes from: a
+    /// handler, middleware, the error handler, a built-in OpenAPI endpoint, or
+    /// the router itself, such as `404` and `405`. The only exception is an
+    /// error that [`Router::handle`] returns to the server because there is no
+    /// error handler.
     ///
     /// Registering another on-response hook replaces the previously
     /// configured hook.
@@ -401,7 +394,9 @@ impl Router {
     /// `Result` return is converted through [`ToResponse`]; neither is itself
     /// sent to this error handler as a pipeline error.
     ///
-    /// If no error handler is registered, errors are returned from
+    /// If no error handler is registered, the router answers errors of the
+    /// client with an empty response and their
+    /// [status](crate::UnirouteError::status). Other errors are returned from
     /// [`Router::handle`] unchanged.
     ///
     /// The error handler returns a response directly rather than a

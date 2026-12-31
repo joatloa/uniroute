@@ -30,8 +30,8 @@ use crate::Extensions;
 
 /// Represents the metadata associated with an incoming HTTP request.
 ///
-/// `RequestHead` contains the HTTP method, URI, version, headers, and
-/// optional peer address. It does not contain the request body.
+/// `RequestHead` contains the HTTP method, URI, version, headers, and what the
+/// server knows about the connection. It does not contain the request body.
 ///
 /// The fields are public so adapters can construct and populate a request
 /// head directly.
@@ -39,18 +39,15 @@ use crate::Extensions;
 /// # Example
 ///
 /// ```
-/// use http::{Method, Uri, Version, header::HeaderMap};
-/// use uniroute::RequestHead;
+/// use http::{Method, Uri};
+/// use uniroute::{ConnectionInfo, RequestHead};
 ///
-/// let head = RequestHead {
-///     method: Method::GET,
-///     uri: Uri::from_static("/users"),
-///     version: Version::HTTP_11,
-///     headers: HeaderMap::new(),
-///     peer_addr: None,
-/// };
+/// let mut head = RequestHead::new(Method::GET, Uri::from_static("/users"));
+/// head.connection = ConnectionInfo::new()
+///     .with_peer_addr("203.0.113.7:52114".parse().unwrap());
 /// ```
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct RequestHead {
     /// The HTTP method of the request.
     pub method: Method,
@@ -67,11 +64,8 @@ pub struct RequestHead {
     /// The headers received with the request.
     pub headers: HeaderMap,
 
-    /// The address of the peer that established the connection.
-    ///
-    /// This is `None` when the underlying adapter does not provide
-    /// the peer address.
-    pub peer_addr: Option<SocketAddr>,
+    /// What the server knows about the connection.
+    pub connection: ConnectionInfo,
 }
 
 impl Default for RequestHead {
@@ -81,12 +75,21 @@ impl Default for RequestHead {
             uri: Uri::default(),
             version: Version::HTTP_11,
             headers: HeaderMap::new(),
-            peer_addr: None,
+            connection: ConnectionInfo::default(),
         }
     }
 }
 
 impl RequestHead {
+    /// Creates the head of an HTTP/1.1 request without headers.
+    pub fn new(method: Method, uri: Uri) -> Self {
+        Self {
+            method,
+            uri,
+            ..Self::default()
+        }
+    }
+
     /// Returns the request headers.
     pub fn headers(&self) -> &HeaderMap {
         &self.headers
@@ -177,7 +180,7 @@ impl ConnectionInfo {
 /// # Request data
 ///
 /// - **Request head** contains the HTTP method, URI, version, headers,
-///   and optional peer address.
+///   and what is known about the connection.
 /// - **Route parameters** contain the values captured when matching the
 ///   route. They can be inspected or modified through the route-parameter
 ///   accessors.
@@ -249,12 +252,17 @@ impl HttpRequest {
     /// matched route pattern. Router dispatch normally populates the last
     /// two when a route matches.
     pub(crate) fn from_parts(
-        head: RequestHead,
+        mut head: RequestHead,
         app_data: Arc<Extensions>,
         extensions: Extensions,
         match_info: HashMap<String, String>,
         match_pattern: Option<Arc<str>>,
     ) -> Self {
+        // Not every server says which scheme the connection uses.
+        if head.connection.scheme.is_none() {
+            head.connection.scheme = head.uri.scheme().cloned();
+        }
+
         Self {
             inner: Arc::new(HttpRequestInner {
                 head,
@@ -272,7 +280,7 @@ impl HttpRequest {
     /// Returns the request head.
     ///
     /// The request head contains the HTTP method, URI, version, headers,
-    /// and optional peer address.
+    /// and what is known about the connection.
     ///
     /// The returned reference provides read-only access to the metadata.
     pub fn head(&self) -> &RequestHead {
@@ -312,7 +320,7 @@ impl HttpRequest {
     /// Returns `None` when the underlying adapter does not provide
     /// the peer address.
     pub fn peer_addr(&self) -> Option<SocketAddr> {
-        self.inner.head.peer_addr
+        self.inner.head.connection.peer_addr
     }
 
     /// Returns the path component of the request URI.
@@ -394,16 +402,9 @@ impl HttpRequest {
 
     /// Returns what the server knows about the connection.
     ///
-    /// The adapters provide it as a request extension of type
-    /// [`ConnectionInfo`]. What they do not know is taken from the request head:
-    /// the peer address, and the scheme of the URI.
-    pub fn connection_info(&self) -> ConnectionInfo {
-        let head = &self.inner.head;
-        let mut connection = self.extension::<ConnectionInfo>().unwrap_or_default();
-        connection.scheme = connection.scheme.or_else(|| head.uri.scheme().cloned());
-        connection.peer_addr = connection.peer_addr.or(head.peer_addr);
-
-        connection
+    /// The scheme is taken from the URI if the server does not know it.
+    pub fn connection_info(&self) -> &ConnectionInfo {
+        &self.inner.head.connection
     }
 
     /// Returns the scheme of the request URI, if available.

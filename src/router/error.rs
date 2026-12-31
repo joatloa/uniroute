@@ -7,6 +7,7 @@ use http::Method;
 /// These errors are returned by [`crate::Router::endpoint`] and
 /// [`crate::Router::endpoints`] when an endpoint cannot be registered.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum RouteError {
     /// An endpoint was registered without any HTTP methods or without a handler.
     ///

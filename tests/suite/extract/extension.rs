@@ -30,10 +30,10 @@ async fn extracts_request_extension_inserted_by_middleware() {
 }
 
 #[tokio::test]
-async fn missing_extension_is_an_extraction_error() {
+async fn missing_extension_is_an_internal_error() {
     // ----- Setup
     let router = Router::new()
-        .on_error(|_, _| async { uniroute::HttpResponse::BadRequest().finish() })
+        .on_error(|error, _| async move { uniroute::HttpResponse::build(error.status()).finish() })
         .endpoint(
             Endpoint::path("/")
                 .method(Method::GET)
@@ -47,7 +47,7 @@ async fn missing_extension_is_an_extraction_error() {
         .unwrap();
 
     // ----- Verify Response
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
 }
 
 #[tokio::test]

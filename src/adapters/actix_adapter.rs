@@ -92,7 +92,7 @@ fn request_head(request: &ActixHttpRequest) -> crate::error::Result<RequestHead>
         uri,
         version: from_actix_version(request.version()),
         headers,
-        peer_addr: request.peer_addr(),
+        connection: connection_info(request),
     })
 }
 
@@ -259,9 +259,7 @@ pub async fn handler(
 ) -> actix_web::Result<ActixHttpResponse> {
     let head = request_head(&request).map_err(internal_error)?;
     let is_head = head.method == http::Method::HEAD;
-    let mut extensions = Extensions::new();
-    extensions.insert(connection_info(&request));
-    let request = HttpRequest::new(head, router.inner.app_data.clone(), extensions);
+    let request = HttpRequest::new(head, router.inner.app_data.clone(), Extensions::new());
 
     let (payload, pump) = split_payload(payload);
     let mut pump = Some(pump);

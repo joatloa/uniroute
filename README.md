@@ -501,8 +501,8 @@ Router middleware runs before matching, so path parameters are not available the
 Hooks provide lifecycle points that are different from middleware:
 
 - `on_request` runs after router middleware and before built-in OpenAPI route resolution and normal route matching. It can replace the request/payload or return an early response.
-- `on_response` runs after a route handler successfully returns a response and before endpoint middleware unwinds. It does not run for `404`, `405`, built-in OpenAPI responses, an early `on_request` response, or a pipeline error.
-- `on_error` converts errors propagated by router or endpoint middleware, extractors, or OpenAPI document generation into a response. The `on_request` and `on_response` hooks return outcomes directly, and a handler's `Result` is converted through `ToResponse`; neither is itself sent to `on_error` as a pipeline error. The error handler returns a response directly, so it cannot recursively handle its own failure.
+- `on_response` runs once for every response, after all middleware. This includes `404`, `405`, OpenAPI responses, and those of middleware, `on_request` and `on_error`.
+- `on_error` converts errors propagated by router or endpoint middleware, extractors, or OpenAPI document generation into a response. `UnirouteError::status` suggests one, such as `400` for invalid JSON. Without this hook, errors of the client are answered with that status, and all others with `500`. The `on_request` and `on_response` hooks return outcomes directly, and a handler's `Result` is converted through `ToResponse`; neither is itself sent to `on_error` as a pipeline error. The error handler returns a response directly, so it cannot recursively handle its own failure.
 
 ```rust
 use serde_json::json;
@@ -528,7 +528,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             response
         })
         .on_error(|error, request| async move {
-            HttpResponse::InternalServerError().json(&json!({
+            HttpResponse::build(error.status()).json(&json!({
                 "error": error.to_string(),
                 "path": request.path(),
             }))
@@ -538,7 +538,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-Registering another hook of the same kind replaces the previous hook. Router-level middleware still wraps hook-produced responses.
+Registering another hook of the same kind replaces the previous hook. Router-level middleware wraps the responses of `on_request`, but not those of `on_error` and `on_response`.
 
 ## OpenAPI
 

@@ -101,5 +101,5 @@ async fn one_failure_fails_the_tuple() {
     let result = test::call_service(&router, test::TestRequest::get()).await;
 
     // ----- Verify Error
-    assert!(matches!(result, Err(UnirouteError::Extractor(_))));
+    assert!(matches!(result, Err(UnirouteError::Internal(_))));
 }

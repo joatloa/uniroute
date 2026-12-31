@@ -40,7 +40,7 @@ use crate::{error::UnirouteError, request::HttpRequest, types::Payload};
 ///
 /// Extraction fails if application data of type `T` has not been registered
 /// on the router. The failure is returned as
-/// [`UnirouteError::Extractor`].
+/// [`UnirouteError::Internal`], since the client cannot do anything about it.
 ///
 /// # Thread safety
 ///
@@ -83,7 +83,7 @@ where
 
     fn extract(req: &HttpRequest, _: &mut Payload) -> Self::Future {
         let data = req.app_data_arc::<T>().map(Self).ok_or_else(|| {
-            UnirouteError::Extractor(Box::new(std::io::Error::other(
+            UnirouteError::Internal(Box::new(std::io::Error::other(
                 "Application data not found",
             )))
         });

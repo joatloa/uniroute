@@ -72,7 +72,7 @@ async fn data_shares_the_registered_value() {
 }
 
 #[tokio::test]
-async fn missing_data_is_an_extraction_error() {
+async fn missing_data_is_an_internal_error() {
     // ----- Setup
     let router = Router::new()
         .endpoint(
@@ -89,9 +89,9 @@ async fn missing_data_is_an_extraction_error() {
         .unwrap();
 
     // ----- Verify Error
-    assert!(matches!(error, UnirouteError::Extractor(_)));
+    assert!(matches!(error, UnirouteError::Internal(_)));
     assert_eq!(
         error.to_string(),
-        "extractor error: Application data not found"
+        "internal error: Application data not found"
     );
 }

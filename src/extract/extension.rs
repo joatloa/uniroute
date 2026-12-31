@@ -45,7 +45,8 @@ use crate::{error::UnirouteError, request::HttpRequest, types::Payload};
 /// # Errors
 ///
 /// Extraction fails if no value of type `T` is present in the request
-/// extensions. The failure is returned as [`UnirouteError::Extractor`].
+/// extensions. The failure is returned as [`UnirouteError::Internal`], since the
+/// client cannot do anything about it.
 pub struct Extension<T>(
     /// The cloned value retrieved from the request extensions.
     pub T,
@@ -94,7 +95,7 @@ where
                 .cloned()
                 .map(Extension)
                 .ok_or_else(|| {
-                    UnirouteError::Extractor(Box::new(std::io::Error::other(
+                    UnirouteError::Internal(Box::new(std::io::Error::other(
                         "Request extension not found",
                     )))
                 }),

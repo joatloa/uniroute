@@ -7,6 +7,8 @@
 
 use std::convert::Infallible;
 
+use http::StatusCode;
+
 // -------------------- Errors --------------------
 
 /// The error type used throughout Uniroute.
@@ -49,6 +51,7 @@ use std::convert::Infallible;
 /// }
 /// ```
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum UnirouteError {
     /// An error originating from the `http` crate.
     ///
@@ -97,8 +100,9 @@ pub enum UnirouteError {
 
     /// An error encountered while extracting a handler argument.
     ///
-    /// This can occur when request data cannot be parsed, deserialized,
-    /// or retrieved from the request or application context.
+    /// The client sent something that cannot be parsed or deserialized.
+    /// Application data that was never registered is an
+    /// [`Internal`](Self::Internal) error instead.
     #[error("extractor error: {0}")]
     Extractor(#[source] BoxError),
 
@@ -111,6 +115,32 @@ pub enum UnirouteError {
 }
 
 impl UnirouteError {
+    /// The status that suits this error.
+    ///
+    /// | Error | Status |
+    /// | --- | --- |
+    /// | [`PayloadTooLarge`] | `413 Payload Too Large` |
+    /// | [`Extractor`](Self::Extractor), [`Body`](Self::Body) | `400 Bad Request` |
+    /// | Any other | `500 Internal Server Error` |
+    ///
+    /// Without an [error handler](crate::Router::on_error), the router answers
+    /// errors of the client with it.
+    ///
+    /// ```
+    /// use uniroute::{HttpResponse, Router};
+    ///
+    /// let router = Router::new().on_error(|error, _request| async move {
+    ///     HttpResponse::build(error.status()).body(error.to_string())
+    /// });
+    /// ```
+    pub fn status(&self) -> StatusCode {
+        match self {
+            _ if self.downcast_ref::<PayloadTooLarge>().is_some() => StatusCode::PAYLOAD_TOO_LARGE,
+            Self::Extractor(_) | Self::Body(_) => StatusCode::BAD_REQUEST,
+            _ => StatusCode::INTERNAL_SERVER_ERROR,
+        }
+    }
+
     /// Returns the wrapped error if it is an `E`.
     ///
     /// ```

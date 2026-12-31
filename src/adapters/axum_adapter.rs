@@ -138,7 +138,6 @@ pub async fn handler(
         .get::<ConnectionInfo>()
         .cloned()
         .unwrap_or_default();
-    connection.scheme = connection.scheme.or_else(|| parts.uri.scheme().cloned());
     if let Some(ConnectInfo(address)) = parts.extensions.get::<ConnectInfo<SocketAddr>>() {
         connection.peer_addr = Some(*address);
     }
@@ -148,20 +147,18 @@ pub async fn handler(
         uri: parts.uri,
         version: parts.version,
         headers: parts.headers,
-        peer_addr: connection.peer_addr,
+        connection,
     };
 
     // ----- Request Body
     let payload: Payload = Box::pin(StreamBody::new(body.into_data_stream().map(|result| {
         result
             .map(http_body::Frame::data)
-            .map_err(|error| UnirouteError::Extractor(Box::new(error)))
+            .map_err(|error| UnirouteError::Body(Box::new(error)))
     })));
 
     // ----- Uniroute Request
-    let mut extensions = Extensions::new();
-    extensions.insert(connection);
-    let request = HttpRequest::new(head, router.inner.app_data.clone(), extensions);
+    let request = HttpRequest::new(head, router.inner.app_data.clone(), Extensions::new());
 
     // ----- Handle Request
     let response = router

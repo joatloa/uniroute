@@ -2,11 +2,11 @@
 
 use std::sync::Arc;
 
-use http::{Method, StatusCode, header::ALLOW};
+use http::{Method, header::ALLOW};
 use percent_encoding::percent_decode_str;
 
 use crate::{
-    HttpRequest, HttpResponse, OnRequest, Payload, PayloadTooLarge, UnirouteError,
+    HttpRequest, HttpResponse, OnRequest, Payload, UnirouteError,
     body_limit::{BodyLimit, DEFAULT_BODY_LIMIT},
     middleware::{Next, Terminal},
     router::{RouterInner, table::MethodRoutes},
@@ -22,7 +22,9 @@ use crate::{
 ///
 /// Returns `Ok(Some(response))` when request processing produces a response.
 /// If no error handler is configured, an error from the processing pipeline
-/// is returned as `Err`, except for [`PayloadTooLarge`].
+/// is returned as `Err`, unless the client caused it.
+///
+/// The on-response hook then sees the response, wherever it comes from.
 pub(crate) async fn handle_request(
     inner: &Arc<RouterInner>,
     request: HttpRequest,
@@ -32,7 +34,7 @@ pub(crate) async fn handle_request(
         request.set_route_pattern(Arc::clone(pattern));
     }
 
-    let error_request = request.clone();
+    let original = request.clone();
 
     let limit = BodyLimit::new(inner.body_limit.unwrap_or(DEFAULT_BODY_LIMIT));
     let payload = limit.apply(payload, request.content_length());
@@ -43,14 +45,28 @@ pub(crate) async fn handle_request(
     };
     let next = Next::new(Arc::clone(&inner.middlewares), terminal);
 
-    match (next.call(request, payload).await, &inner.on_error) {
-        (Ok(response), _) => Ok(Some(response)),
-        (Err(error), Some(handler)) => Ok(Some(handler(error, error_request).await)),
-        (Err(error), None) if error.downcast_ref::<PayloadTooLarge>().is_some() => Ok(Some(
-            HttpResponse::build(StatusCode::PAYLOAD_TOO_LARGE).finish(),
-        )),
-        (Err(error), None) => Err(error),
-    }
+    let response = match (next.call(request, payload).await, &inner.on_error) {
+        (Ok(response), _) => response,
+        (Err(error), Some(handler)) => handler(error, original.clone()).await,
+        (Err(error), None) if error.status().is_client_error() => {
+            HttpResponse::build(error.status()).finish()
+        }
+        (Err(error), None) => return Err(error),
+    };
+
+    // ----- On response
+    let Some(on_response) = &inner.on_response else {
+        return Ok(Some(response));
+    };
+    let is_head = original.method() == Method::HEAD;
+    let response = on_response(response, original).await;
+
+    // The hook may have replaced the response with one that has a body.
+    Ok(Some(if is_head {
+        without_body(response)
+    } else {
+        response
+    }))
 }
 
 // -------------------- Request dispatch --------------------
@@ -70,12 +86,9 @@ pub(crate) async fn handle_request(
 ///    header, if the path matches but the HTTP method is not registered.
 /// 7. Populates the request's route parameters.
 /// 8. Composes and executes the endpoint middleware chain.
-/// 9. Invokes the route handler and, after a successful handler response,
-///    runs the optional on-response hook.
+/// 9. Invokes the route handler.
 ///
-/// Endpoint middleware executes in registration order. The on-response hook
-/// runs immediately after the handler succeeds, before the response travels
-/// back through endpoint middleware.
+/// Endpoint middleware executes in registration order.
 ///
 /// The resulting response is subsequently passed back through router-level
 /// middleware.
@@ -138,18 +151,9 @@ async fn dispatch(
 
     // ----- Handler
     let terminal: Terminal = {
-        let inner = Arc::clone(&inner);
         let handler = Arc::clone(&route.handler);
         Box::new(move |request, mut payload| {
-            Box::pin(async move {
-                let response = handler.call(&request, &mut payload).await?;
-
-                // The on-response hook runs only after a successful handler response.
-                Ok(match &inner.on_response {
-                    Some(on_response) => on_response(response, request).await,
-                    None => response,
-                })
-            })
+            Box::pin(async move { handler.call(&request, &mut payload).await })
         })
     };
     let response = Next::new(Arc::clone(&route.middlewares), terminal)

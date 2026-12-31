@@ -19,6 +19,12 @@
 - `HttpResponseBuilder::json` keeps a content type that was set before, such as `application/problem+json`.
 - `HttpRequest::host` includes the port of an absolute URI, as it already did for the `Host` header.
 
+- **Breaking:** `RequestHead::peer_addr` is now part of `RequestHead::connection`, a `ConnectionInfo`. `HttpRequest::connection_info` returns a reference to it. It is no longer a request extension.
+- **Breaking:** `RequestHead`, `UnirouteError` and `RouteError` are `#[non_exhaustive]`. Create a `RequestHead` with `new` or `default`.
+- **`on_response` runs once for every response, after all middleware.** It used to run only for responses of handlers, before the middleware.
+- **Errors of the client no longer become `500`.** Without `on_error`, invalid JSON, for example, is answered with `400`.
+- Missing `Data` and `Extension` values are `UnirouteError::Internal`, because the client did not cause them.
+
 ### Removed
 
 - **Breaking:** `RouteError::UtoipaPathMismatch`, which could never be returned.
@@ -26,6 +32,8 @@
 ### Added
 
 - `ConnectionInfo` and `HttpRequest::connection_info`: the scheme, local address and peer address of the connection.
+- `UnirouteError::status`: the status that suits an error.
+- `TestRequest::connection`.
 - `HttpRequest::authority`: the host and port, in one form.
 - `HttpRequest::route_pattern`: the registered pattern of the path, which router middleware can already read.
 - Axum: the peer address, which `axum_adapter::serve` now provides.

@@ -3,7 +3,19 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-use uniroute::{Endpoint, HttpResponse, Method, OnRequest, Router, StatusCode, test};
+use serde::Deserialize;
+use uniroute::{
+    Endpoint, HttpRequest, HttpResponse, Method, Next, OnRequest, Router, StatusCode,
+    UnirouteError, extract::Query, test,
+};
+
+use crate::support::text;
+
+#[derive(Deserialize)]
+struct Page {
+    #[allow(dead_code)]
+    page: u32,
+}
 
 // -------------------- On Request --------------------
 
@@ -47,56 +59,78 @@ async fn on_request_can_continue() {
 // -------------------- On Response --------------------
 
 #[tokio::test]
-async fn on_response_runs_after_successful_handler() {
+async fn on_response_runs_once_for_every_response() {
     // ----- Setup
     let calls = Arc::new(AtomicUsize::new(0));
     let hook_calls = calls.clone();
+    let get = |path| Endpoint::path(path).method(Method::GET);
 
     let router = Router::new()
-        .on_response(move |response, _request| {
-            let calls = hook_calls.clone();
+        .on_request(|request, payload| async move {
+            match request.path() {
+                "/early" => OnRequest::Response(HttpResponse::Accepted().finish()),
+                _ => OnRequest::Request { request, payload },
+            }
+        })
+        .middleware(|request: HttpRequest, payload, next: Next| async move {
+            match request.path() {
+                "/middleware" => Ok(HttpResponse::Forbidden().finish()),
+                "/error" => Err(UnirouteError::User("failure".into())),
+                _ => next.call(request, payload).await,
+            }
+        })
+        .on_error(|error, _| async move { HttpResponse::build(error.status()).finish() })
+        .on_response(move |mut response, request| {
+            hook_calls.fetch_add(1, Ordering::SeqCst);
             async move {
-                calls.fetch_add(1, Ordering::SeqCst);
+                let path = request.path().parse().unwrap();
+                response.headers_mut().insert("x-path", path);
                 response
             }
         })
-        .endpoint(
-            Endpoint::path("/")
-                .method(Method::GET)
-                .handler(|| async { "ok" }),
-        )
+        .endpoint(get("/handler").handler(|| async { "ok" }))
+        .unwrap()
+        .endpoint(get("/query").handler(|_: Query<Page>| async { "ok" }))
         .unwrap();
 
-    // ----- Execute request
-    let _ = test::call_service(&router, test::TestRequest::get().uri("/"))
-        .await
-        .unwrap();
+    for (path, status) in [
+        ("/handler", StatusCode::OK),
+        ("/query", StatusCode::BAD_REQUEST),
+        ("/early", StatusCode::ACCEPTED),
+        ("/middleware", StatusCode::FORBIDDEN),
+        ("/error", StatusCode::INTERNAL_SERVER_ERROR),
+        ("/missing", StatusCode::NOT_FOUND),
+    ] {
+        // ----- Execute Request
+        let before = calls.load(Ordering::SeqCst);
+        let request = test::TestRequest::get().uri(path);
+        let response = test::call_service(&router, request).await.unwrap();
 
-    // ----- Verify Hook Execution
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
+        // ----- Verify Response
+        assert_eq!(response.status(), status, "{path}");
+        assert_eq!(response.headers()["x-path"], path);
+        assert_eq!(calls.load(Ordering::SeqCst), before + 1, "{path}");
+    }
+
+    // ----- Wrong Method
+    let request = test::TestRequest::post().uri("/handler");
+    let response = test::call_service(&router, request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+    assert!(response.headers().contains_key("x-path"));
 }
 
 #[tokio::test]
-async fn on_response_does_not_run_for_404() {
+async fn on_response_cannot_add_a_body_to_head() {
     // ----- Setup
-    let calls = Arc::new(AtomicUsize::new(0));
-    let hook_calls = calls.clone();
+    let router = Router::new().on_response(|_, _| async { "replaced" });
+    let request = test::TestRequest::default().method(Method::HEAD);
 
-    let router = Router::new().on_response(move |response, _request| {
-        let calls = hook_calls.clone();
-        async move {
-            calls.fetch_add(1, Ordering::SeqCst);
-            response
-        }
-    });
+    // ----- Execute Request
+    let response = test::call_service(&router, request).await.unwrap();
 
-    // ----- Execute request
-    let _ = test::call_service(&router, test::TestRequest::get().uri("/missing"))
-        .await
-        .unwrap();
-
-    // ----- Verify Hook Execution
-    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    // ----- Verify Response
+    assert_eq!(response.headers()["content-length"], "8");
+    assert_eq!(text(response).await, "");
 }
 
 #[tokio::test]

@@ -43,7 +43,8 @@ use serde::Serialize;
 use serde_json::{Value, from_slice};
 
 use crate::{
-    Extensions, HttpRequest, HttpResponse, Payload, RequestHead, Router, UnirouteError,
+    ConnectionInfo, Extensions, HttpRequest, HttpResponse, Payload, RequestHead, Router,
+    UnirouteError,
     header::{CONTENT_TYPE, HeaderValue, TryIntoHeaderPair},
 };
 
@@ -186,7 +187,14 @@ impl TestRequest {
 
     /// Sets the address of the peer that sends the request.
     pub fn peer_addr(mut self, address: SocketAddr) -> Self {
-        self.head.peer_addr = Some(address);
+        self.head.connection.peer_addr = Some(address);
+        self
+    }
+
+    /// Describes the connection that the request arrives on, including the
+    /// address of the peer.
+    pub fn connection(mut self, connection: ConnectionInfo) -> Self {
+        self.head.connection = connection;
         self
     }
 

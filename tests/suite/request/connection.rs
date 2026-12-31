@@ -83,7 +83,7 @@ async fn scheme_is_taken_from_the_uri_only() {
     ] {
         // ----- Setup
         let connection = ConnectionInfo::new().with_scheme(Scheme::HTTPS);
-        let request = test::TestRequest::get().uri(uri).extension(connection);
+        let request = test::TestRequest::get().uri(uri).connection(connection);
 
         // ----- Execute Request
         let scheme = inspect(request, |request| {
@@ -99,7 +99,7 @@ async fn scheme_is_taken_from_the_uri_only() {
 // -------------------- Connection Info --------------------
 
 #[tokio::test]
-async fn connection_info_falls_back_to_the_request_head() {
+async fn connection_info_takes_a_missing_scheme_from_the_uri() {
     // ----- Setup
     let peer: SocketAddr = "10.0.0.1:1000".parse().unwrap();
     let request = test::TestRequest::get()
@@ -111,7 +111,7 @@ async fn connection_info_falls_back_to_the_request_head() {
         let expected = ConnectionInfo::new()
             .with_scheme(Scheme::HTTPS)
             .with_peer_addr(peer);
-        assert_eq!(request.connection_info(), expected);
+        assert_eq!(*request.connection_info(), expected);
         assert_eq!(request.peer_addr(), Some(peer));
         String::new()
     })
@@ -119,7 +119,7 @@ async fn connection_info_falls_back_to_the_request_head() {
 }
 
 #[tokio::test]
-async fn connection_info_prefers_the_extension() {
+async fn connection_info_prefers_the_server_over_the_uri() {
     // ----- Setup
     let connection = ConnectionInfo::new()
         .with_scheme(Scheme::HTTPS)
@@ -127,12 +127,11 @@ async fn connection_info_prefers_the_extension() {
         .with_peer_addr("10.0.0.2:2000".parse().unwrap());
     let request = test::TestRequest::get()
         .uri("http://example.com/")
-        .peer_addr("10.0.0.1:1000".parse().unwrap())
-        .extension(connection.clone());
+        .connection(connection.clone());
 
     // ----- Verify Connection
     inspect(request, move |request| {
-        assert_eq!(request.connection_info(), connection);
+        assert_eq!(*request.connection_info(), connection);
         String::new()
     })
     .await;
