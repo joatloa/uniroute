@@ -1,1 +1,5 @@
 /target
+
+# Documentation website
+/node_modules
+/dist

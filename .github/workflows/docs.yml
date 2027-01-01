@@ -1,0 +1,27 @@
+# Publishes the docs folder to GitHub Pages.
+# In the repository settings, set Pages > Source to "GitHub Actions" first.
+name: Docs
+
+on:
+  push:
+    branches: [main]
+    paths: [docs/**, extensions/**, docweave.yaml, package*.json, .github/workflows/docs.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency: pages
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.docs.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v6
+      - id: docs
+        uses: joatloa/docweave-action@main

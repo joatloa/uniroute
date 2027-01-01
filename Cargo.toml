@@ -19,7 +19,12 @@ autobenches = false
 exclude = [
     "tests/**",
     "benches/**",
-    "examples/**"
+    "examples/**",
+    "/docs",
+    "/docweave.yaml",
+    "/extensions",
+    "/package.json",
+    "/package-lock.json",
 ]
 
 [package.metadata.docs.rs]

@@ -58,10 +58,10 @@
 //!
 //! Requests pass through router-level middleware, the optional on-request
 //! hook, built-in OpenAPI route resolution, route matching, endpoint-level
-//! middleware, extractor execution, and the selected handler. A successful
-//! handler response can then pass through the on-response hook before it
-//! unwinds through endpoint and router middleware. Errors propagated by the
-//! pipeline can be converted into responses by the on-error hook.
+//! middleware, extractor execution, and the selected handler. The response
+//! then unwinds through endpoint and router middleware. Errors propagated by
+//! the pipeline can be converted into responses by the on-error hook. Last,
+//! the on-response hook sees every response, wherever it comes from.
 //!
 //! A path that does not match produces `404 Not Found`; a matching path with
 //! an unsupported method produces `405 Method Not Allowed` and an `Allow`
@@ -144,3 +144,35 @@ pub use utoipa::openapi::{
 
 /// Common HTTP types used throughout Uniroute.
 pub use http::{HeaderMap, Method, StatusCode, Uri, Version};
+
+/// Compiles the examples of the README and the documentation as part of `cargo test`.
+#[cfg(all(doctest, feature = "actix", feature = "axum", feature = "rocket"))]
+#[allow(rustdoc::invalid_codeblock_attributes)] // Docweave shows `title="..."`.
+mod doctests {
+    macro_rules! pages {
+        ($($name:ident $path:literal)+) => {$(
+            #[doc = include_str!($path)]
+            struct $name;
+        )+};
+    }
+
+    pages! {
+        Readme "../README.md"
+        FirstApi "../docs/getting-started/first-api.md"
+        Errors "../docs/guides/errors.md"
+        Hooks "../docs/guides/hooks.md"
+        Middleware "../docs/guides/middleware.md"
+        ReadingRequests "../docs/guides/reading-requests.md"
+        Responses "../docs/guides/responses.md"
+        Routing "../docs/guides/routing.md"
+        SharedData "../docs/guides/shared-data.md"
+        Testing "../docs/guides/testing.md"
+        Index "../docs/index.md"
+        ByHand "../docs/openapi/by-hand.md"
+        Overview "../docs/openapi/overview.md"
+        Utoipa "../docs/openapi/utoipa.md"
+        ActixWeb "../docs/servers/actix-web.md"
+        Axum "../docs/servers/axum.md"
+        Rocket "../docs/servers/rocket.md"
+    }
+}

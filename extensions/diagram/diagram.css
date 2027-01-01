@@ -1,0 +1,14 @@
+.diagram { margin: 0 0 var(--dw-size-space); }
+.diagram figcaption { margin-top: 10px; color: var(--dw-color-muted); font-size: 14px; text-align: center; }
+.diagram-source > :last-child { margin-bottom: 0; }
+/* An empty frame until the picture is there. Without JavaScript, on paper, or if drawing fails, the code shows. */
+@media screen and (scripting: enabled) {
+  .diagram-source:not(.diagram-failed) { border: var(--dw-size-borders) solid var(--dw-color-border); border-radius: var(--dw-size-corners); }
+  .diagram-source:not(.diagram-failed) > * { visibility: hidden; }
+}
+.diagram-picture { overflow-x: auto; padding: 24px 16px; border: var(--dw-size-borders) solid var(--dw-color-border); border-radius: var(--dw-size-corners); text-align: center; }
+/* Diagrams keep their size and scroll when there is no room, so that their text stays readable. */
+.diagram-picture svg { max-width: none; }
+/* "name:::yours" in a diagram marks what the reader writes. Mermaid's own rules are more specific. */
+.diagram-picture .yours :is(rect, path, polygon) { stroke: var(--dw-color-accent) !important; stroke-width: 1.5px !important; }
+.diagram-picture p { margin: 0; }

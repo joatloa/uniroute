@@ -1,0 +1,10 @@
+name: Uniroute
+description: Write an HTTP API once, and run it on Actix Web, Axum or Rocket.
+url: https://joatloa.github.io/uniroute
+repository: https://github.com/joatloa/uniroute
+edit: https://github.com/joatloa/uniroute/edit/main
+links:
+  - { label: API reference, href: https://docs.rs/uniroute }
+  - { label: Changelog, href: https://github.com/joatloa/uniroute/blob/main/CHANGELOG.md }
+plugins:
+  - ./extensions/diagram/index.js

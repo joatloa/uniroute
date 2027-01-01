@@ -1,0 +1,8 @@
+order: [getting-started, guides, openapi, servers, reference]
+defaults:
+  hero:
+    title: One API, every Rust server
+    description: Write your routes and handlers once. Run them on Actix Web, Axum or Rocket.
+    actions:
+      - { label: Get started, href: getting-started/first-api.md }
+      - { label: How it works, href: getting-started/how-it-works.md }

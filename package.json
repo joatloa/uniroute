@@ -1,0 +1,16 @@
+{
+  "name": "uniroute-docs",
+  "private": true,
+  "description": "Builds the website in docs. The crate itself needs none of this.",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "dev": "docweave dev",
+    "build": "docweave build",
+    "check": "docweave check"
+  },
+  "devDependencies": {
+    "docweave": "0.1.0-alpha.0",
+    "mermaid": "^13.0.0"
+  }
+}
