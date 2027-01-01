@@ -24,4 +24,4 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - id: docs
-        uses: joatloa/docweave-action@main
+        uses: joatloa/docweave-action@v1
